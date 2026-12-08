@@ -15,3 +15,8 @@ frontend/.build/
 data/
 .dev-run-logs/
 frontend/artifact.html
+*.egg-info/
+# s3 storage: the box's MinIO (lib/s3/minio) and each run's timeline of windows
+.minio/
+.minio-test-*/
+*/results/*.timeline.jsonl

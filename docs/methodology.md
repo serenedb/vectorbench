@@ -129,3 +129,13 @@ The exact formats are in [contracts.md](contracts.md). This document gives the r
     Memory and startup are shown, never scored.
 20. **Hardware** (CPUs, memory, storage, host) is recorded in every result and shown on the page. The
     engine may be capped with `--cpuset` and `--memory`; the cap, if any, is recorded too.
+
+## S3 storage
+
+21. **S3 storage** (`--storage s3`, contracts section 18) is a column of its own: the engine keeps its
+    data in a bucket, by default the box's MinIO. Every group begins with a restart and the engine's
+    local copies of object-store data deleted, and every request the engine makes to the store is
+    counted from the store's own log, per load, group start, first query and point, with the bytes
+    in each direction. `disk_bytes` is what stays local, `object_bytes` what is in the bucket. The
+    store's latency is MinIO's on the same machine, not S3's: the requests and bytes compare across
+    engines, the timings compare engines on this store only.

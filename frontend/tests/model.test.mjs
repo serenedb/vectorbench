@@ -191,6 +191,9 @@ test('the loader is strict to the contract', () => {
   assert.throws(() => buildBenchmark({ families: { 'sift-128': { ...fam, queries: [{ id: 'V01', filter: 'none', k: 10, recall: 1.5 }] } }, results: [] }), /recall/);
   const r = page.results[0];
   assert.throws(() => buildBenchmark({ families: page.families, results: [r, r] }), /two result files/);
+  // s3 storage is a column of its own next to the local one
+  const s3 = buildBenchmark({ families: page.families, results: [r, { ...r, storage: 's3', name: `${r.name} (s3)` }] });
+  assert.deepEqual(s3.datasets[0].results.map((x) => x.id).sort(), [r.participant, `${r.participant}:s3`]);
   // an empty benchmark is valid: no datasets, no default
   const empty = buildBenchmark({ generated: '', families: page.families, results: [] });
   assert.equal(empty.datasets.length, 0);

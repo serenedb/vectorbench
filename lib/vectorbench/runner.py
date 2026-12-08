@@ -17,6 +17,7 @@ import pyarrow.parquet as pq
 from . import __version__, attributes, metrics
 from .engine import LoadTimeout, Participant
 from .families import Family, Group
+from .objstore import DEFAULT_CACHE_GIB, STORAGES, ObjectStore, Timeline, flush_page_cache
 from .prepare import dataset_dir, load_manifest
 from .queries import knob_names, ladder_for, ladder_points, load_blocks, resolve_block, resolve_settings, substitute_index, substitute_knobs
 from .results import ResultFile, host_description, memory_cap_bytes, now_date, os_name, storage_kind, total_memory_bytes
@@ -83,6 +84,13 @@ class RunOptions:
     point_cap_s: float = 900.0
     # Empty the page cache of the engine's data before every group (Participant.evict).
     evict: bool = False
+    # Where the engine keeps its data: `local`, or `s3`, a bucket the driver hands it (objstore.py,
+    # docs/contracts.md section 18). s3 is a column of its own; every group begins with a restart
+    # and the engine's local copies of object-store data dropped, and every request it makes to the
+    # store is counted per load, group start, first query and point.
+    storage: str = "local"
+    # The local cache of object-store data an s3 engine may keep, GiB.
+    s3_cache_gib: int = DEFAULT_CACHE_GIB
 
 
 class GroundTruth:
@@ -200,7 +208,16 @@ class Runner:
         self.order = [int(x) for x in np.random.default_rng(QUERY_ORDER_SEED).permutation(self.nq)]
         self.engine_cpus, self.client_cpus = cpu_lists(opts.cpuset, opts.tier_cpus)
         self.index_settings = {**resolve_settings(participant.settings, family, size)["index"], "dims": family.dims, "metric": family.metric}
-        self.env = participant.env(family, size, opts.data_dir, opts.cpuset, opts.memory, self.index_settings)
+        if opts.storage not in STORAGES:
+            raise SystemExit(f"storage must be one of {', '.join(STORAGES)}, got {opts.storage!r}")
+        if opts.storage not in participant.storages:
+            raise SystemExit(f"{participant.id} has no {opts.storage} storage (settings.yml storage: {participant.storages})")
+        self.env = participant.env(family, size, opts.data_dir, opts.cpuset, opts.memory, self.index_settings,
+                                   storage=opts.storage, s3_cache_gib=opts.s3_cache_gib if opts.storage == "s3" else None)
+        # s3: the store is set up when the run starts (a dry run touches nothing), the timeline then.
+        self.store = ObjectStore(participant.id, self.dataset, opts.label) if opts.storage == "s3" else None
+        self.timeline: Timeline | None = None
+        self.cache_drop_warned = False
 
     # ----------------------------------------------------------------- plan
     def selected_groups(self) -> list[Group]:
@@ -227,11 +244,24 @@ class Runner:
         return out
 
     # ------------------------------------------------------------ general
+    def tl(self, ev: str, **fields: Any) -> None:
+        """Mark the s3 timeline; nothing with local storage."""
+        if self.timeline is not None:
+            self.timeline.mark(ev, **fields)
+
+    def connection(self) -> dict[str, Any]:
+        cfg = self.p.connection(self.family, self.dataset, self.index_settings)
+        if self.store is not None:
+            cfg.update(storage="s3", s3=self.store.client_cfg())
+        return cfg
+
     def header(self) -> dict[str, Any]:
+        s3 = self.opts.storage == "s3"
         return {
             "participant": self.p.id,
-            "name": self.p.name,
+            "name": f"{self.p.name} (s3)" if s3 else self.p.name,
             "system": self.p.system,
+            "storage": self.opts.storage,
             "family": self.p.index_family,
             "version": None,
             "label": self.opts.label,
@@ -253,16 +283,23 @@ class Runner:
     def do_load(self, rf: ResultFile) -> None:
         log.info("install %s", self.p.id)
         self.p.install(self.env)
+        if self.store is not None:
+            # After install has stopped the old engine: nothing of the previous build stays in the
+            # bucket, so the load starts from an empty prefix as it starts from an empty directory.
+            self.store.wipe()
         log.info("start %s", self.p.id)
         self.p.start(self.env, timeout=self.opts.start_timeout_s)
         log.info("load %s into %s", self.dataset, self.p.id)
+        self.tl("load_start")
         lr = self.p.load(self.env, timeout=self.opts.load_timeout_s)
+        self.tl("load_end")
         mem = self.p.memory_peak(self.env)
         size = self.p.data_size(self.env)
         version = self.p.version(self.env)
         record = {
             "dataset": self.dataset,
             "participant": self.p.id,
+            "storage": self.opts.storage,
             "load_time": lr.seconds,
             "load_phases": lr.phases,
             "disk_bytes": size,
@@ -272,19 +309,27 @@ class Runner:
             "date": now_date(),
             "index": {"params": self.index_settings},
         }
-        self.p.load_record_path(self.dataset).write_text(json.dumps(record, indent=1))
+        objects: dict[str, Any] = {}
+        if self.store is not None:
+            # disk_bytes is what the engine keeps locally; the bucket holds the rest.
+            object_bytes, object_count = self.store.usage()
+            objects = {"object_bytes": object_bytes, "object_count": object_count}
+            record.update(objects)
+            log.info("object store: %d bytes in %d objects", object_bytes, object_count)
+        self.p.load_record_path(self.dataset, self.opts.storage).write_text(json.dumps(record, indent=1))
         rf.set(version=version, load_time=lr.seconds, load_phases=lr.phases, disk_bytes=size, disk_info=lr.info,
-               memory_peak={**(rf.obj.get("memory_peak") or {}), "load": mem})
+               memory_peak={**(rf.obj.get("memory_peak") or {}), "load": mem}, **objects)
         log.info("load done in %.1fs, %s bytes on disk, peak %s bytes", lr.seconds, size, mem)
 
     def apply_load_record(self, rf: ResultFile) -> None:
-        p = self.p.load_record_path(self.dataset)
+        p = self.p.load_record_path(self.dataset, self.opts.storage)
         if not p.exists():
-            raise SystemExit(f"{self.p.id}: no load record for {self.dataset}; run with --index first")
+            raise SystemExit(f"{self.p.id}: no {self.opts.storage} load record for {self.dataset} ({p}); run with --index first")
         rec = json.loads(p.read_text())
         rf.set(version=rec.get("version"), load_time=rec.get("load_time"), load_phases=rec.get("load_phases") or {},
                disk_bytes=rec.get("disk_bytes"), disk_info=rec.get("disk_info") or {},
-               memory_peak={**(rf.obj.get("memory_peak") or {}), "load": rec.get("memory_peak_load")})
+               memory_peak={**(rf.obj.get("memory_peak") or {}), "load": rec.get("memory_peak_load")},
+               **{k: rec[k] for k in ("object_bytes", "object_count", "s3_load") if k in rec})
 
     # -------------------------------------------------------------- groups
     def degenerate(self, g: Group) -> str | None:
@@ -295,7 +340,7 @@ class Runner:
             return f"degenerate: median {med} matching rows < {DEGENERATE_FACTOR * g.k}"
         return None
 
-    def timed_passes(self, pool: WorkerPool, g: Group, view: str, li: int) -> tuple[list[dict[str, Any]], dict[int, list[int]] | None]:
+    def timed_passes(self, pool: WorkerPool, g: Group, view: str, li: int, gid: str = "") -> tuple[list[dict[str, Any]], dict[int, list[int]] | None]:
         # The engine is warm after the first point of a group; what changes between points
         # is the search parameters, not the engine, and a full warmup at every point is the
         # single largest fixed cost on a slow group: a hundred queries per client is 3200
@@ -307,7 +352,9 @@ class Runner:
         for pi in range(self.opts.passes):
             want = self.nq if view == "throughput" else min(self.opts.min_queries, self.nq)
             spec = PassSpec(deadline_s=self.opts.deadline_s, min_queries=want, collect_ids=(pi == 0), k=g.k)
+            self.tl("point_start", g=gid, i=li, p=pi)
             res = pool.run_pass(spec)
+            self.tl("point_end", g=gid, i=li, p=pi)
             if pi == 0:
                 first_ids = res["ids"]
             passes.append(score_pass(res))
@@ -338,19 +385,31 @@ class Runner:
         if missing:
             rf.upsert_group({**base, "status": "error", "reason": f"block uses knobs {sorted(missing)} that the ladder does not define"})
             return
-        # A stop and a start, while the startup sample is still being collected.
-        restarted = len(startups) < self.opts.startup_samples
+        # A stop and a start, while the startup sample is still being collected. An s3 engine keeps
+        # what it fetched in its own memory and local copies, which nothing but a restart empties, so
+        # with s3 storage every group begins with one.
+        gid = f"{view}:{g.key}"
+        restarted = self.store is not None or len(startups) < self.opts.startup_samples
         if restarted:
             log.info("[%s %s] restart", view, g.key)
+            self.tl("cycle_start", g=gid)
             self.p.stop(self.env)
+            self.tl("stopped", g=gid)
+            if self.store is not None:
+                self.p.drop_local_copies(self.env)
+                if not flush_page_cache() and not self.cache_drop_warned:
+                    log.warning("cannot drop /proc/sys/vm/drop_caches (no root, no sudo rule for tee): the "
+                                "engine's local files stay in the page cache across restarts")
+                    self.cache_drop_warned = True
             startups.append(self.p.start(self.env, timeout=self.opts.start_timeout_s))
+            self.tl("ready", g=gid)
         startup = startups[-1] if startups else 0.0
         if self.opts.evict:
             log.info("[%s %s] evict: %s", view, g.key, self.p.evict(self.env).replace("\n", "; "))
         sliced = self.opts.point_queries is not None
         gt = self.gt.case(g.filter)
         args = self.gt.per_query_args(g.filter, self.qsel)
-        pool = WorkerPool(clients, self.p.dir / "client.py", self.p.connection(self.family, self.dataset, self.index_settings), self.dsdir / "queries.parquet", self.family.dims, self.client_cpus, qsel=self.qsel)
+        pool = WorkerPool(clients, self.p.dir / "client.py", self.connection(), self.dsdir / "queries.parquet", self.family.dims, self.client_cpus, qsel=self.qsel)
         group_rec: dict[str, Any] = {**base, "status": "ok", "block": block, "startup": startup, "points": []}
         try:
             pool.set_group(args)
@@ -368,12 +427,16 @@ class Runner:
                     # A filter's first query can load that field's index (Qdrant loads payload
                     # indexes lazily). That is a one-off of the engine, not of the point, so it is
                     # recorded apart, on a query outside every slice of a short group.
+                    self.tl("first_start", g=gid)
                     group_rec["first_query_s"] = pool.first(self.order[-1], g.k)
+                    self.tl("first_end", g=gid)
                     log.info("[%s %s] first query %.1f s", view, g.key, group_rec["first_query_s"])
                 if sliced:
                     todo = point_slice(self.order, li, len(points), self.opts.exact_queries if g.exact else self.opts.point_queries[g.k])
                     n = len(todo)
+                    self.tl("point_start", g=gid, i=li)
                     res = pool.run_pass(PassSpec(deadline_s=self.opts.point_cap_s, min_queries=n, collect_ids=True, k=g.k, queries=todo))
+                    self.tl("point_end", g=gid, i=li)
                     if res["capped"]:
                         log.warning("[%s %s] %s capped at %.0f s after %d of %d queries", view, g.key, knobs, self.opts.point_cap_s, res["queries"], n)
                         group_rec.setdefault("capped", []).append({"ladder_index": li, "knobs": knobs, "queries": res["queries"], "of": n})
@@ -388,7 +451,7 @@ class Runner:
                                            min_queries=min(SETTLE_MIN_QUERIES, self.nq),
                                            collect_ids=False, k=g.k))
                 if not sliced:
-                    passes, first_ids = self.timed_passes(pool, g, view, li)
+                    passes, first_ids = self.timed_passes(pool, g, view, li, gid)
                 best = max(passes, key=lambda x: (x["qps"] or 0.0))
                 assert first_ids is not None
                 qis = sorted(first_ids)
@@ -424,8 +487,41 @@ class Runner:
             pool.close()
 
     # ----------------------------------------------------------------- run
+    def fold_s3(self, rf: ResultFile) -> None:
+        """The store's requests of this run, from its own log, into the result: per group its
+        `start`, `first` and `after`, per point the requests of its timed passes with the number of
+        queries they ran; the load's into the s3 load record."""
+        assert self.store is not None and self.timeline is not None
+        out = self.store.account(self.timeline.path)
+        if out is None:
+            return
+        for grp in out["groups"]:
+            view, key = grp["g"].split(":", 1)
+            rec = rf.find_group(key, view)
+            if rec is None:
+                continue
+            rec["s3"] = {"start": grp["start"], "first": grp["first"], "after": grp["after"]}
+            counts = {pt["i"]: {k: v for k, v in pt.items() if k != "i"} for pt in grp["points"]}
+            for pt in list(rec.get("points") or []) + list(rec.get("capped") or []):
+                c = counts.get(pt.get("ladder_index"))
+                if c is not None:
+                    queries = sum(int(x.get("queries") or 0) for x in pt.get("passes") or []) or pt.get("queries")
+                    pt["s3"] = {**c, "queries": queries}
+        rf.set(s3_between=out["between"], s3_total=out["total"])
+        if self.opts.index:
+            rf.set(s3_load=out["load"])
+            path = self.p.load_record_path(self.dataset, "s3")
+            rec = json.loads(path.read_text())
+            rec["s3_load"] = out["load"]
+            path.write_text(json.dumps(rec, indent=1))
+
     def run(self) -> Path:
-        rf = ResultFile(self.p.result_path(self.dataset, self.opts.label), self.header())
+        rf = ResultFile(self.p.result_path(self.dataset, self.opts.label, self.opts.storage), self.header())
+        if self.store is not None:
+            self.store.setup()
+            self.env.update(self.store.env())
+            self.timeline = Timeline(rf.path.with_name(rf.path.stem + ".timeline.jsonl"))
+            self.tl("run_start")
         if self.opts.index:
             try:
                 self.do_load(rf)
@@ -453,7 +549,12 @@ class Runner:
             if served not in ("unknown", rf.obj.get("version")):
                 rf.set(load_version=rf.obj.get("version"), version=served)
         if not self.opts.attach:
+            self.tl("final_stop_start")
             self.p.stop(self.env)
+            self.tl("final_stopped")
+        if self.store is not None:
+            self.tl("run_end")
+            self.fold_s3(rf)
         path = rf.finish()
         log.info("results written to %s", path)
         return path

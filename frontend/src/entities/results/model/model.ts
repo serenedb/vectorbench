@@ -261,7 +261,9 @@ function buildResult(raw: unknown, i: number, families: Map<string, FamilyModel>
   const family = families.get(familyId);
   if (!family) throw new ContractError(`${where}: dataset ${dataset} has no family definition`);
   if (!family.sizes.some((s) => s.name === size)) throw new ContractError(`${where}: size ${size} is not declared by family ${familyId}`);
-  const id = str(r.participant, `${where}: participant`);
+  // s3 storage is a column of its own next to the local one (contracts section 18).
+  const participant = str(r.participant, `${where}: participant`);
+  const id = r.storage === 's3' ? `${participant}:s3` : participant;
   const name = str(r.name, `${where}: name`);
   if (!Array.isArray(r.groups)) throw new ContractError(`${where}: groups must be an array`);
   const groups = new Map<string, RawGroup>();

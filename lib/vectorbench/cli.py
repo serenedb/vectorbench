@@ -80,6 +80,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         exact_queries=args.exact_queries,
         point_cap_s=args.point_cap,
         evict=args.evict,
+        storage=args.storage,
+        s3_cache_gib=args.s3_cache_gib,
     )
     r = Runner(p, fam, size, opts)
     if args.dry_run:
@@ -226,6 +228,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="with --point-queries, seconds after which a point is left out as capped")
     s.add_argument("--evict", action="store_true",
                    help="empty the page cache of the engine's data before every group (needs sudo -n)")
+    s.add_argument("--storage", default=os.environ.get("VECTORBENCH_STORAGE") or "local", choices=["local", "s3"],
+                   help="where the engine keeps its data: s3 is a bucket (the box's MinIO unless VECTORBENCH_S3_ENDPOINT "
+                        "is set), its own column, every request counted (docs/contracts.md section 18)")
+    s.add_argument("--s3-cache-gib", type=int, default=int(os.environ.get("VECTORBENCH_S3_CACHE_GIB") or 64),
+                   help="with --storage s3, the local cache of object-store data the engine may keep")
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_run)
 
