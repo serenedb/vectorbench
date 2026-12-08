@@ -27,11 +27,12 @@ Method: [docs/methodology.md](docs/methodology.md). Formats every part agrees on
 datasets/<family>.yml     dataset families: source, sizes, filter cases, query rows
 lib/vectorbench/          the driver: prepare, run, trace, check, assemble
 lib/benchmark.sh          thin entry used by every participant's ./benchmark.sh
+lib/s3/                   s3 storage: the box's MinIO, the driver's S3 client, request accounting
 <participant>/            one directory per database + index family: scripts, queries, settings, client
 frontend/                 the results page (React, single-file build), shared with SereneDB Playground
 ```
 
-Participants: `serenedb-hnsw-quant`, `qdrant-hnsw-quant` and `elasticsearch-hnsw`.
+Participants: `serenedb-hnsw-quant`, `serenedb-ivf-quant`, `qdrant-hnsw-quant`, `elasticsearch-hnsw` and `lancedb-ivf-quant`.
 
 ## Run
 
@@ -65,10 +66,33 @@ everything with development budgets.
 returned id satisfies the predicate, exactly k ids come back, exact rows reach recall 1.000, and the
 plan rules hold.
 
+## S3 storage
+
+```bash
+VECTORBENCH_STORAGE=s3 ./benchmark.sh --index        # from serenedb-hnsw-quant/, serenedb-ivf-quant/ or lancedb-ivf-quant/
+#    or: vectorbench run --participant serenedb-ivf-quant --dataset wiki-v3-1024-10m --storage s3 --index
+```
+
+runs a participant with its data in an S3 bucket, as its own column `<name> (s3)`, for participants
+whose `settings.yml` lists `storage: [local, s3]` (SereneDB HNSW and IVF from 26.12.1, LanceDB). The driver
+hands the participant the store and a prefix of its own in `VECTORBENCH_S3_*`, wipes the prefix before
+an `--index` run, and lets the engine keep at most `--s3-cache-gib` (default 64) of its data in a local
+cache. Without `VECTORBENCH_S3_ENDPOINT` the store is the box's MinIO, which `lib/s3/minio` installs
+(Pigsty's maintained fork, checksum-verified), starts on `127.0.0.1:9320` and keeps running with its
+data and keys in `.minio/`, so a query-only run finds what the `--index` run loaded.
+
+Every group of an s3 run begins with a restart and the engine's local copies of object-store data
+deleted (`./drop-local-copies`), so each group starts cold. Every request the engine makes to the
+store is counted from the store's own request log, by type (GET, PUT, POST, DELETE, LIST, HEAD, other)
+with the bytes sent and read: for the load (`s3_load`), and per group for the engine's start, the
+first query, each point and the rest of the group. The bucket's bytes and objects after the load are
+`object_bytes` and `object_count`; `disk_bytes` is what stays local. Formats in
+[docs/contracts.md](docs/contracts.md) section 18.
+
 ## Adding a participant
 
 Copy `qdrant-hnsw-quant/` or `serenedb-hnsw-quant/`, then adjust: `settings.yml` (identity, image, ports, index
-parameters and knob ladders per dataset size, plan rules), `queries.sql` or `queries.json` (one block
+parameters and knob ladders per dataset size, plan rules, the storages it supports), `queries.sql` or `queries.json` (one block
 per group, the engine's own dialect), `client.py` (connect, prepare a group, search), the lifecycle
 scripts (`install start stop check load data-size version`), and the README with the "Facts that are
 not in the code" section. The contract is in [docs/contracts.md](docs/contracts.md).

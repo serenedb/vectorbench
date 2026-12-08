@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# One-time setup: have the engine image present (built from ./Dockerfile only when the tag is not
+# local), remove any container of this name and wipe the engine directory, so ./load builds from an
+# empty engine. With s3 storage the driver wipes the bucket prefix itself.
+set -euo pipefail
+cd "$(dirname "$0")"
+source ./common.sh
+: "${VECTORBENCH_ENGINE_DIR:?VECTORBENCH_ENGINE_DIR must be set (the engine storage directory)}"
+
+command -v docker >/dev/null || { echo "docker not on PATH" >&2; exit 1; }
+docker info >/dev/null 2>&1  || { echo "docker daemon not reachable" >&2; exit 1; }
+"$(host_python)" -c 'import numpy' 2>/dev/null || { echo "$(host_python) lacks numpy (needed by client.py)" >&2; exit 1; }
+
+echo "LanceDB image: $VB_IMAGE"
+if docker image inspect "$VB_IMAGE" >/dev/null 2>&1; then
+    echo "  using local image (not building)"
+else
+    docker build --quiet -t "$VB_IMAGE" - < Dockerfile >/dev/null
+fi
+
+docker rm -f "$VB_CONTAINER" >/dev/null 2>&1 || true
+rm -rf "$VECTORBENCH_ENGINE_DIR"
+mkdir -p "$VECTORBENCH_ENGINE_DIR"

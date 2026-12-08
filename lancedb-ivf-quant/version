@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Print the LanceDB version the running server embeds; "unknown" if it does not answer.
+set -euo pipefail
+cd "$(dirname "$0")"
+source ./common.sh
+"$(host_python)" -I ctl.py version 2>/dev/null || echo unknown

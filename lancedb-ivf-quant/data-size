@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Bytes on disk: the engine directory, i.e. the Lance dataset (data files, indexes, manifests). With
+# s3 storage the dataset is in the bucket and nothing stays local.
+set -euo pipefail
+: "${VECTORBENCH_ENGINE_DIR:?VECTORBENCH_ENGINE_DIR must be set (the engine storage directory)}"
+size=$(du -sb "$VECTORBENCH_ENGINE_DIR" 2>/dev/null | awk '{print $1}') || size=""
+echo "${size:-0}"

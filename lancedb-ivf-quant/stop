@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Graceful stop (SIGTERM ends the server); returns once the process is gone. The container is kept, so
+# ./start resumes it. LanceDB keeps no local copies of object-store data: its caches are the process's
+# memory, so a restart is all an s3 group needs to begin cold (no ./drop-local-copies).
+set -euo pipefail
+cd "$(dirname "$0")"
+source ./common.sh
+
+if docker inspect "$VB_CONTAINER" >/dev/null 2>&1; then
+    docker stop --time 300 "$VB_CONTAINER" >/dev/null
+fi

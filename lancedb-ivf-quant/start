@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Start the engine container detached and return at once; readiness is ./check's business. The
+# container runs server.py, one process that embeds LanceDB and answers every client, so all clients
+# share one cache as they would with a server engine. It runs as the host user, so the engine
+# directory stays the host's to wipe.
+set -euo pipefail
+cd "$(dirname "$0")"
+source ./common.sh
+: "${VECTORBENCH_ENGINE_DIR:?VECTORBENCH_ENGINE_DIR must be set (the engine storage directory)}"
+: "${VECTORBENCH_DATASET_DIR:?VECTORBENCH_DATASET_DIR must be set}"
+
+mkdir -p "$VECTORBENCH_ENGINE_DIR"
+engine_dir=$(realpath "$VECTORBENCH_ENGINE_DIR")
+dataset_dir=$(realpath "$VECTORBENCH_DATASET_DIR")
+app_dir=$(pwd -P)
+mapfile -d '' envs < <(container_env)
+
+limits=()
+[[ -n "$VECTORBENCH_CPUSET" ]] && limits+=(--cpuset-cpus "$VECTORBENCH_CPUSET")
+# --memory-swap equal to --memory means no swap for the container.
+[[ -n "$VECTORBENCH_MEMORY" ]] && limits+=(--memory "$VECTORBENCH_MEMORY" --memory-swap "$VECTORBENCH_MEMORY")
+
+# A stopped container made with this very configuration is resumed; any other is replaced (another
+# dataset, storage, bucket prefix or limit).
+fingerprint=$(printf '%s\n' "$VB_IMAGE" "$engine_dir" "$dataset_dir" "$app_dir" "${limits[@]}" "${envs[@]}" | sha256sum | cut -c1-16)
+state=$(docker inspect -f '{{.State.Status}}' "$VB_CONTAINER" 2>/dev/null || true)
+if [[ -n "$state" ]]; then
+    if [[ "$(docker inspect -f '{{index .Config.Labels "vectorbench.config"}}' "$VB_CONTAINER")" == "$fingerprint" ]]; then
+        [[ "$state" == running ]] || docker start "$VB_CONTAINER" >/dev/null
+        exit 0
+    fi
+    docker rm -f "$VB_CONTAINER" >/dev/null
+fi
+
+docker run -d --name "$VB_CONTAINER" --label "vectorbench.config=$fingerprint" \
+    "${limits[@]}" \
+    --network host \
+    --user "$(id -u):$(id -g)" \
+    -v "${engine_dir}:/engine" \
+    -v "${dataset_dir}:/dataset:ro" \
+    -v "${app_dir}:/app:ro" \
+    "${envs[@]}" \
+    "$VB_IMAGE" python -u /app/server.py >/dev/null
