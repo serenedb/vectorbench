@@ -11,6 +11,10 @@
 : "${VECTORBENCH_DATASET_DIR:=}"
 : "${VECTORBENCH_CPUSET:=}"
 : "${VECTORBENCH_MEMORY:=}"
+# s3 storage (docs/contracts.md section 18): the table lives in a tablespace on the bucket prefix the
+# driver hands over in VECTORBENCH_S3_*; the server may keep VECTORBENCH_S3_CACHE_GIB of block copies.
+: "${VECTORBENCH_STORAGE:=local}"
+: "${VECTORBENCH_S3_CACHE_GIB:=64}"
 
 PY="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/.venv/bin/python"
 [[ -x "$PY" ]] || PY="$(command -v python3)"
@@ -22,9 +26,19 @@ prewarm() {
     rm -f "$PREWARMED"
     (
         for _ in $(seq 1 36000); do engine_answers && break; sleep 0.2; done
+        # s3: cap the server's on-disk copies of object-store blocks before anything is read.
+        if [[ "$VECTORBENCH_STORAGE" == s3 ]]; then
+            sql "SET GLOBAL external_file_cache_spill_size = '${VECTORBENCH_S3_CACHE_GIB}GiB'" \
+                >>"$VECTORBENCH_ENGINE_DIR/prewarm.log" 2>&1 || echo "cache cap failed" >>"$VECTORBENCH_ENGINE_DIR/prewarm.log"
+        fi
         first_query || true
         touch "$PREWARMED"
     ) </dev/null >/dev/null 2>&1 &
+}
+
+# Where the server keeps its files on the host: the mounted /var/lib/serenedb, or data/ natively.
+server_dir() {
+    if [[ -n "$VB_BINARY" ]]; then echo "$VECTORBENCH_ENGINE_DIR/data"; else echo "$VECTORBENCH_ENGINE_DIR"; fi
 }
 
 first_query() {

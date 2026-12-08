@@ -5,20 +5,20 @@ vector index inside its inverted index, queried in SQL over the Postgres wire pr
 
 | | |
 |---|---|
-| Image | `serenedb/serenedb:26.11.1` (`settings.yml: env.image`). `install` pulls it only when the tag is not present locally, so a locally built image under that tag is used as is. `VB_BINARY` runs a native `serened` instead. |
+| Image | `serenedb/serenedb:26.12.1` (`settings.yml: env.image`), the first release with tablespaces on object stores; the published 10m and 247m runs used 26.11.1, which `load.py` still builds (`VB_IMAGE=serenedb/serenedb:26.11.1`). `install` pulls it only when the tag is not present locally, so a locally built image under that tag is used as is. `VB_BINARY` runs a native `serened` instead. |
 | Port | `127.0.0.1:5500`, host networking |
 | Client | psycopg 3, binary protocol, one connection per client process |
-| Table | `items` with `storage = 'search'`: the rows live in the inverted index together with the vector index |
+| Table | `items`, a search table (every table from 26.12; `storage = 'search'` on 26.11): the rows live in the inverted index together with the vector index |
 | Container | `vectorbench-serenedb-hnsw-quant`, optional `--cpuset-cpus` and `--memory` (no swap), storage bind-mounted at `/var/lib/serenedb`, the prepared shards mounted read-only |
 
 ## Load recipe (`load` -> `load.py`)
 
-1. `CREATE TABLE items (...) WITH (storage = 'search')`.
+1. `CREATE TABLE items (...)` (`WITH (storage = 'search')` on 26.11, which the server's `version()` decides).
 2. `CREATE INDEX items_vec ON items USING inverted(id, cat10, cat100, cat1000, num, cluster, lang,
    emb hnsw (metric = 'ip', quant = ..., compression = false, m = 16, ef_construction = 256))`. The
    attribute columns are index key columns, so a predicate is answered inside the scan
    (`Index Filter:` in EXPLAIN).
-3. `INSERT INTO items SELECT ... FROM read_parquet(shard)` for every shard, then `VACUUM (REFRESH_TABLE)`.
+3. `INSERT INTO items SELECT ... FROM read_parquet(shard)` for every shard, then `VACUUM (FLUSH_TABLE)` (`REFRESH_TABLE` on 26.11).
 4. Background compaction off (`compaction_interval = 0`), wait for the merges in flight, then
    `VACUUM (COMPACT_TABLE)` down to the configured segment count (8), and poll `sdb_metrics` until no
    compaction is active or pending and the segment count has been stable for six 5-second polls.
@@ -28,7 +28,25 @@ the DDL.
 
 ## What `data-size` counts
 
-`du -sb --exclude=wal /var/lib/serenedb` inside the container: table, indexes and catalog.
+`du -sb --exclude=wal --exclude=external_file_cache /var/lib/serenedb` inside the container: table,
+indexes and catalog, without the WAL and, with s3 storage, without the server's copies of object-store
+blocks, a cache rather than data.
+
+## S3 storage
+
+`--storage s3` (docs/contracts.md section 18) puts the table in a tablespace on the bucket prefix the
+driver hands over: `load.py` stores the keys in a persistent secret scoped to the prefix (the server
+reads and writes the files in the background, outside any session), creates the tablespace
+`vectorbench_s3` there and makes it the default, so the table, its inverted index and the vector
+index inside it keep their files in the bucket; locally stay the WAL, the snapshot and the catalog.
+The load's settle also waits until no upload or cleanup is pending. The prewarm of `start` caps the
+server's on-disk copies of object-store blocks (`external_file_cache_spill_size`) at
+`VECTORBENCH_S3_CACHE_GIB` before the first vector query, and `drop-local-copies` deletes them
+(`temp/external_file_cache`) while the server is stopped; a restart empties its memory.
+
+The vector index decides what a restart costs: on first use HNSW reads every segment's whole graph
+and codes into memory, so the group's `s3.start` window holds all of them and the points read only
+what rescoring needs. `serenedb-ivf-quant` reads codes per probed cluster instead.
 
 ## Index configuration per size
 
