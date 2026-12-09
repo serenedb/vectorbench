@@ -424,3 +424,59 @@ listed under the group's `capped`. `--evict` empties the engine's page cache bef
 `drop_caches`, then the files named by the participant's `evict_mapped` (path substrings) paged out
 of the engine's own mappings with process_madvise, since pages a process maps survive `drop_caches`.
 It needs passwordless sudo.
+
+## 18. S3 storage
+
+`--storage s3` (or `VECTORBENCH_STORAGE=s3`) runs a participant with its data in an S3 bucket, as a
+column of its own, for participants whose `settings.yml` lists it: `storage: [local, s3]` (default
+`[local]`; any other participant is refused).
+
+**The store.** The driver hands the participant's scripts the store and a prefix of its own:
+`VECTORBENCH_S3_ENDPOINT`, `_REGION`, `_BUCKET`, `_PREFIX` (`vectorbench/<participant>/<dataset>[/<label>]`),
+`_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY` and `_URL_STYLE`, plus `VECTORBENCH_STORAGE` and
+`VECTORBENCH_S3_CACHE_GIB` (`--s3-cache-gib`, default 64), the local cache of object-store data the
+engine may keep. `client.py` gets the same settings as `cfg["storage"] = "s3"` and `cfg["s3"]`
+(lower-case keys), for an engine that opens the store from the client process. Without
+`VECTORBENCH_S3_ENDPOINT` the store is the box's MinIO: `lib/s3/minio` installs Pigsty's maintained
+fork at the release serenedb's CI pins (checksum-verified, amd64 or arm64), starts it on
+`127.0.0.1:9320` and keeps it running with its data and keys in `.minio/`, so a query-only run finds
+what the `--index` run loaded. An `--index` run wipes the prefix after `install` and before `start`.
+
+**Identity.** Result file `<participant>[_<label>]_s3_<dataset>.json` with `"storage": "s3"` and
+`name` `"<name> (s3)"`; load record `results/load/<dataset>.s3.json`, which a query-only s3 run reads
+and never falls back from to the local one; engine directory
+`$VECTORBENCH_DATA_DIR/engines/<participant>/<dataset>.s3`, so local and s3 builds coexist. On the
+page the column's id is `<participant>:s3`; `assemble`, `targets` and `compare` keep both columns.
+
+**Cold groups.** An engine on s3 keeps what it fetched in its own memory and local copies, which
+dropping the page cache does not touch, so every group of an s3 run begins with a restart, whatever
+`--startup-samples` says: `stop`, then the participant's optional `drop-local-copies` (delete its local
+copies of object-store data while it is stopped), then `drop_caches` (as root, or through a sudo rule
+that allows `tee /proc/sys/vm/drop_caches`; the run warns once when neither works), then `start`. The
+points of a group then run one after another, as in a local run.
+
+**Counting.** Every request the engine makes to the store comes from the store's own request log
+(MinIO's audit log, sent in batches through a deep queue so a load cannot outrun it), never from
+engine metrics. The driver writes a timeline, `<result file stem>.timeline.jsonl`, and at the end of
+the run `lib/s3/account.py` splits the log into its windows. Each window counts requests by type
+(`get`, `put`, `post`, `delete`, `list`, `head`, `other`), `bytes_in` (sent to the store),
+`bytes_out` (read from it) and `errors` (status 400 or above):
+
+| field | window |
+|---|---|
+| `s3_load` (result file and load record, with `by_api`) | the load recipe |
+| group `s3.start` | from the engine stopped to its first answer, the participant's first vector query included |
+| group `s3.first` | the group's untimed first query (`--point-queries`), else null |
+| point `s3` | the point's timed passes, with `queries`, the queries they ran |
+| group `s3.after` | the rest of the group's span until the next group's engine has stopped: setup statements, EXPLAIN, warmup, settle and work a point leaves on the server |
+| `s3_between`, `s3_total` (with `by_api`) | the rest of the run, and all of it |
+
+The driver's own requests (user agent `vectorbench-driver`: bucket, usage, wipe) are left out. The
+run's entries are checked against MinIO's own request counter (its v3 API counter: the v2 counters
+are cached for about 10 s) and the run warns when entries are missing;
+`lib/s3/test_minio_audit.py [requests] [processes]` checks that the log keeps up with a burst of
+signed requests. With an external endpoint nothing is counted and the run says so.
+
+**Sizes.** `disk_bytes` stays the participant's `data-size`: what the engine keeps locally, its
+cached copies of object-store data excluded. `object_bytes` and `object_count` are the bucket's bytes
+and objects under the prefix after the load.

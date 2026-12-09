@@ -1,0 +1,15 @@
+{
+  "none/*":       {"where": null, "nprobes": "{nprobe}", "refine": "{refine}"},
+  "exact/none/*": {"where": null, "exact": true},
+  "eq-10/*":      {"where": "cat10 = $v", "nprobes": "{nprobe}", "refine": "{refine}"},
+  "eq-1/*":       {"where": "cat100 = $v", "nprobes": "{nprobe}", "refine": "{refine}"},
+  "exact/eq-1/*": {"where": "cat100 = $v", "exact": true},
+  "eq-0.1/*":     {"where": "cat1000 = $v", "nprobes": "{nprobe}", "refine": "{refine}"},
+  "range-10/*":   {"where": "num BETWEEN $lo AND $hi", "nprobes": "{nprobe}", "refine": "{refine}"},
+  "range-1/*":    {"where": "num BETWEEN $lo AND $hi", "nprobes": "{nprobe}", "refine": "{refine}"},
+  "and-1/*":      {"where": "cat10 = $v AND num BETWEEN $lo AND $hi", "nprobes": "{nprobe}", "refine": "{refine}"},
+  "corr/*":       {"where": "cluster = $v", "nprobes": "{nprobe}", "refine": "{refine}"},
+  "xcorr/*":      {"where": "cluster = $v", "nprobes": "{nprobe}", "refine": "{refine}"},
+  "lang/*":       {"where": "lang = $s", "nprobes": "{nprobe}", "refine": "{refine}"},
+  "xlang/*":      {"where": "lang = $s", "nprobes": "{nprobe}", "refine": "{refine}"}
+}

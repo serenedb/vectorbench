@@ -1,0 +1,41 @@
+participant:
+  name: SereneDB IVF (quantization sweep)
+  system: SereneDB
+  family: ivf
+  tags: [C++, SereneDB, Postgres-wire]
+
+# local, or s3: the table and its index in a tablespace on the bucket prefix the driver hands over
+# (--storage s3, docs/contracts.md section 18). IVF reads only the clusters a query probes, through the
+# server's block cache, where HNSW loads every segment's graph and codes into memory when it opens.
+storage: [local, s3]
+
+# serened memory-maps column blocks it reads; drop_caches cannot free pages a process maps, so --evict
+# pages the .col mappings out too.
+evict_mapped: [.col]
+
+env:
+  port: 5501
+  container: vectorbench-serenedb-ivf-quant
+  image: serenedb/serenedb:26.12.1
+  index_kind: ivf
+
+connection:
+  host: 127.0.0.1
+  port: 5501
+  user: postgres
+  dbname: postgres
+
+plan_rules:
+  always: [IRESEARCH_SCAN]
+  approximate: ["Score:"]
+  filtered: [["Index Filter", "Column Filter"]]
+  exact: ["Exact:"]
+
+# posting_size is sdb_ivf_posting_size at CREATE INDEX: vectors per cluster, so the cluster count of a
+# segment follows its rows (1024 by default). nprobe is the clusters searched in every segment.
+defaults:
+  index: {storage: search, relation: items, quant: usq8, posting_size: 1024, compression: false, segments: 8}
+  ladder: {nprobe: [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128], width: [0.0, 2.0]}
+  groups:
+    "*/100":  {ladder: {nprobe: [2, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256], width: [0.0, 2.0]}}
+    "*/1000": {ladder: {nprobe: [4, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512], width: [0.0, 2.0]}}

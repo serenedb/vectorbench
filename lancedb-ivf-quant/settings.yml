@@ -1,0 +1,30 @@
+participant: {name: "LanceDB IVF (quantization sweep)", system: LanceDB, family: ivf, tags: [Rust, LanceDB]}
+
+# LanceDB reads a dataset on an object store natively: with s3 storage the table and its indexes are
+# written to the bucket prefix the driver hands over, and a query reads what it needs from there
+# (docs/contracts.md section 18).
+storage: [local, s3]
+
+env:
+  port: 5510
+  container: vectorbench-lancedb-ivf-quant
+  image: vectorbench/lancedb:0.42.1   # built by ./install from ./Dockerfile
+  cache_gib: 64                       # LanceDB's index cache, the engine process's memory
+
+connection: {host: 127.0.0.1, port: 5510, timeout: 3600}
+
+# An IVF search shows ANNIvfPartition; exact groups the brute-force KNNVectorDistance; a filter is
+# answered from the column's scalar index (ScalarIndexQuery), never by scanning the column.
+plan_rules:
+  approximate: [ANNIvfPartition]
+  approximate_not: [KNNVectorDistance]
+  exact: [KNNVectorDistance]
+  exact_not: [ANNIvfPartition]
+  filtered: [ScalarIndexQuery]
+
+defaults:
+  index: {quant: sq, partition_size: 1024}
+  ladder: {nprobe: [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128], refine: [0, 2]}
+  groups:
+    "*/100":  {ladder: {nprobe: [4, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256], refine: [0, 2]}}
+    "*/1000": {ladder: {nprobe: [16, 32, 48, 64, 96, 128, 192, 256, 384, 512], refine: [0, 2]}}

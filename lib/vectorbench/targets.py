@@ -94,6 +94,9 @@ def load_dataset_results(dataset: str, root: Path = REPO_ROOT,
         label = doc.get("label")
         if label:
             pid = f"{pid}:{label}"
+        # s3 storage is a column of its own too (docs/contracts.md section 18).
+        if doc.get("storage") == "s3":
+            pid = f"{pid}:s3"
         if partial:
             doc = dict(doc, __partial__=True)
         elif out.get(pid, {}).get("__partial__"):

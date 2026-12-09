@@ -9,18 +9,29 @@ VB_INDEX_STORAGE:
           no table copy). Query relation: items_vec.
   table   CREATE TABLE (transactional); CREATE INDEX as a secondary index; INSERT. Query relation:
           items.
+
+SereneDB 26.12 made every table a search table: `storage = 'search'` is refused and REFRESH_* became
+FLUSH_*, so on 26.12 and later `search` and `table` are the same CREATE TABLE, flushed with FLUSH_TABLE.
+The server's version() decides, so the published 26.11 builds still reproduce.
+
+s3 storage (VECTORBENCH_STORAGE=s3, docs/contracts.md section 18): the store's keys go into a
+persistent secret scoped to the bucket prefix the driver hands this participant, a tablespace is created
+there and made the default, so the table, its inverted index with the vector index, or the index on the
+view, keep their files in the bucket. The settle also waits until every upload and cleanup is done.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 import psycopg
+from psycopg import sql
 
 PORT = int(os.environ.get("VB_PORT", "5499"))
 KIND = os.environ.get("VB_INDEX_KIND", "ivf")
@@ -41,6 +52,10 @@ NB_BITS = os.environ.get("VB_INDEX_NB_BITS")
 QUERY_BITS = os.environ.get("VB_INDEX_QUERY_BITS")
 PQ_M = os.environ.get("VB_INDEX_PQ_M")
 THREADS = int(os.environ.get("VB_INDEX_THREADS") or (os.cpu_count() or 8))
+S3 = os.environ.get("VECTORBENCH_STORAGE", "local") == "s3"
+TABLESPACE = "vectorbench_s3"
+# Filled in by main() from the server's version(): 26.12 and later flush with FLUSH_*.
+FLUSH = {"table": "REFRESH_TABLE", "index": "REFRESH_INDEX"}
 # sdb_metrics keys a search table's index by the table oid, a secondary or view index by the index oid.
 METRIC_REL = "items" if STORAGE == "search" else "items_vec"
 STABLE_POLLS = 5  # consecutive 2-second polls with an unchanged segment count and idle compaction
@@ -104,11 +119,44 @@ def sql_list(paths: list[str]) -> str:
     return "[" + ", ".join("'" + p.replace("'", "''") + "'" for p in paths) + "]"
 
 
+def server_version(cur: psycopg.Cursor) -> tuple[int, int] | None:
+    cur.execute("SELECT version()")
+    m = re.search(r"SereneDB (\d+)\.(\d+)", str(cur.fetchone()[0]))
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def create_s3_tablespace(cur: psycopg.Cursor) -> str:
+    """The store's keys as a persistent secret scoped to this participant's prefix (the server reads
+    and writes the files in the background, outside any session), and a tablespace there. The keys
+    come from the environment, never from a command line."""
+    endpoint = os.environ["VECTORBENCH_S3_ENDPOINT"]
+    location = f"s3://{os.environ['VECTORBENCH_S3_BUCKET']}/{os.environ['VECTORBENCH_S3_PREFIX']}"
+    lit = sql.Literal
+    cur.execute(sql.SQL(
+        "CREATE OR REPLACE PERSISTENT SECRET vectorbench_s3 (TYPE S3, KEY_ID {}, SECRET {}, REGION {}, "
+        "ENDPOINT {}, URL_STYLE {}, USE_SSL {}, SCOPE {})").format(
+        lit(os.environ["VECTORBENCH_S3_ACCESS_KEY_ID"]), lit(os.environ["VECTORBENCH_S3_SECRET_ACCESS_KEY"]),
+        lit(os.environ.get("VECTORBENCH_S3_REGION") or "us-east-1"), lit(endpoint.split("://", 1)[-1]),
+        lit(os.environ.get("VECTORBENCH_S3_URL_STYLE") or "path"),
+        sql.SQL("true" if endpoint.startswith("https://") else "false"), lit(location)))
+    cur.execute(sql.SQL("CREATE TABLESPACE {} LOCATION {}").format(sql.Identifier(TABLESPACE), lit(location)))
+    cur.execute(f"SET default_tablespace = {TABLESPACE}")
+    return location
+
+
 def refresh(cur: psycopg.Cursor) -> None:
     if STORAGE == "view":
-        cur.execute("VACUUM (REFRESH_INDEX) items_vec")
+        if FLUSH["index"] == "REFRESH_INDEX":  # an index on a view has nothing to flush on 26.12
+            cur.execute("VACUUM (REFRESH_INDEX) items_vec")
     else:
-        cur.execute("VACUUM (REFRESH_TABLE) items")
+        cur.execute(f"VACUUM ({FLUSH['table']}) items")
+
+
+def background_work(cur: psycopg.Cursor) -> int:
+    """Uploads to the object store and cleanup still in flight, which a load on s3 waits out."""
+    cur.execute("SELECT coalesce(sum(value), 0)::BIGINT FROM sdb_metrics WHERE metric IN "
+                "('index_uploads_pending', 'cleanup_active', 'cleanup_pending')")
+    return int(cur.fetchone()[0])
 
 
 def compact(cur: psycopg.Cursor) -> None:
@@ -145,6 +193,10 @@ def main() -> int:
     select_cols = ", ".join(COLUMNS) + f", emb::FLOAT[{DIMS}] AS emb"
     with connect() as conn:
         cur = conn.cursor()
+        version = server_version(cur)
+        new_ddl = version is None or version >= (26, 12)
+        if new_ddl:
+            FLUSH.update(table="FLUSH_TABLE", index="FLUSH_INDEX")
         cur.execute(f"SET threads = {THREADS}")
         if KIND == "ivf":
             if POSTING:
@@ -155,9 +207,12 @@ def main() -> int:
         cur.execute("DROP INDEX IF EXISTS items_vec")
         cur.execute("DROP TABLE IF EXISTS items")
         cur.execute("DROP VIEW IF EXISTS items CASCADE")
+        location = create_s3_tablespace(cur) if S3 else None
+        if location:
+            log(f"tablespace {TABLESPACE}: {location}")
         keys = ", ".join(KEY_COLUMNS)
         if STORAGE == "search":
-            cur.execute(f"CREATE TABLE items ({columns_ddl}) WITH (storage = 'search')")
+            cur.execute(f"CREATE TABLE items ({columns_ddl})" + ("" if new_ddl else " WITH (storage = 'search')"))
             ddl = f"CREATE INDEX items_vec ON items USING inverted({keys}, emb {opclass()})"
         elif STORAGE == "view":
             cur.execute(f"CREATE VIEW items AS SELECT {select_cols} FROM read_parquet({sql_list(shards)})")
@@ -198,7 +253,7 @@ def main() -> int:
             time.sleep(POLL_S)
             refresh(cur)
             seg = metric_value(cur, "num_segments", METRIC_REL)
-            busy = gauge(cur, "compaction_active") + gauge(cur, "compaction_pending")
+            busy = gauge(cur, "compaction_active") + gauge(cur, "compaction_pending") + (background_work(cur) if S3 else 0)
             if seg == last and busy == 0:
                 stable += 1
             else:
@@ -216,6 +271,7 @@ def main() -> int:
         info = {
             "rows": rows,
             "storage": STORAGE,
+            "tablespace": location,
             "segments": metric_value(cur, "num_segments", METRIC_REL),
             "files": metric_value(cur, "num_files", METRIC_REL),
             "index_bytes": metric_value(cur, "index_size", METRIC_REL),

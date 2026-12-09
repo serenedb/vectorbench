@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Whole load recipe, blocking until done: load.py inside the engine container (so the load's memory is
+# the container's), then the server forgets any table it had open, so the next query opens the new
+# one with its indexes. Prints VECTORBENCH_PHASES and VECTORBENCH_INFO.
+set -euo pipefail
+cd "$(dirname "$0")"
+source ./common.sh
+
+mapfile -d '' envs < <(container_env)
+docker exec "${envs[@]}" "$VB_CONTAINER" python -u /app/load.py
+"$(host_python)" -I ctl.py reset >/dev/null

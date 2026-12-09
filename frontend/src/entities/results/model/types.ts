@@ -111,8 +111,11 @@ export interface Hardware {
 export interface RawResult {
   /** Directory name, e.g. `serenedb-hnsw-quant` — the column's identity. */
   participant: string;
-  /** Column caption, e.g. `SereneDB IVF`. */
+  /** Column caption, e.g. `SereneDB IVF`; `SereneDB IVF (s3)` with s3 storage. */
   name: string;
+  /** Where the engine kept its data: `local` (absent in older files) or `s3`, a column of its own
+   *  whose id is `<participant>:s3` (contracts section 18). */
+  storage?: 'local' | 's3';
   system: string;
   /** The index family (`ivf`, `hnsw`), not the dataset family. */
   family: string;

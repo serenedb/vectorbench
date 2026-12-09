@@ -4,6 +4,10 @@ participant:
   family: hnsw
   tags: [C++, SereneDB, Postgres-wire]
 
+# local, or s3: the table and its index in a tablespace on the bucket prefix the driver hands over
+# (--storage s3, docs/contracts.md section 18); object-store tablespaces arrived in 26.12.1.
+storage: [local, s3]
+
 # serened memory-maps column blocks it reads; drop_caches cannot free pages a process maps, so --evict
 # pages the .col mappings out too. The graph and codes live in the heap and stay.
 evict_mapped: [.col]
@@ -11,7 +15,7 @@ evict_mapped: [.col]
 env:
   port: 5500
   container: vectorbench-serenedb-hnsw-quant
-  image: serenedb/serenedb:26.11.1
+  image: serenedb/serenedb:26.12.1
   index_kind: hnsw
 
 connection:

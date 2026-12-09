@@ -33,20 +33,22 @@ def collect_results(root: Path = REPO_ROOT) -> list[dict[str, Any]]:
         obj["_source"] = str(p.relative_to(root))
         obj["_mtime"] = p.stat().st_mtime
         out.append(obj)
-    newest: dict[tuple[str, str], dict[str, Any]] = {}
+    # One column per participant and storage: an s3 result is its own column and never supersedes
+    # the local one (docs/contracts.md section 18).
+    newest: dict[tuple[str, str, str], dict[str, Any]] = {}
     for obj in out:
-        key = (obj.get("participant") or "", obj["dataset"])
+        key = (obj.get("participant") or "", obj.get("storage") or "local", obj["dataset"])
         prev = newest.get(key)
         if prev is None or obj["_mtime"] > prev["_mtime"]:
             newest[key] = obj
     for obj in out:
-        key = (obj.get("participant") or "", obj["dataset"])
+        key = (obj.get("participant") or "", obj.get("storage") or "local", obj["dataset"])
         if newest[key] is not obj:
             log.info("superseded: %s (label %s)", obj["_source"], obj.get("label"))
     kept = list(newest.values())
     for obj in kept:
         obj.pop("_mtime", None)
-    return sorted(kept, key=lambda o: (o.get("participant") or "", o["dataset"]))
+    return sorted(kept, key=lambda o: (o.get("participant") or "", o.get("storage") or "local", o["dataset"]))
 
 
 def only_datasets(

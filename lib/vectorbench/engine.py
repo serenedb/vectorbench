@@ -56,6 +56,9 @@ class Participant:
         self.system: str = ident.get("system") or self.name.split()[0]
         self.index_family: str = ident.get("family") or (self.id.split("-")[-1] if "-" in self.id else "")
         self.tags: list[str] = list(ident.get("tags") or [])
+        # Where the participant can keep its data (docs/contracts.md section 18): `local` always,
+        # `s3` when its scripts put the data in the bucket the driver hands them.
+        self.storages: list[str] = [str(x) for x in (self.settings.get("storage") or ["local"])]
         for s in SCRIPTS:
             p = self.dir / s
             if not p.exists():
@@ -64,15 +67,20 @@ class Participant:
                 raise SystemExit(f"{self.dir}/{s} is not executable")
 
     # ----------------------------------------------------------------- env
-    def env(self, family: Family, size: str, data_dir: Path, cpuset: str | None, memory: str | None, index: dict[str, Any] | None = None) -> dict[str, str]:
+    def env(self, family: Family, size: str, data_dir: Path, cpuset: str | None, memory: str | None, index: dict[str, Any] | None = None,
+            storage: str = "local", s3_cache_gib: int | None = None) -> dict[str, str]:
         dataset = family.dataset_id(size)
         e = dict(os.environ)
+        # An s3 build keeps its local state in a directory of its own, so a query-only run of one
+        # storage never reads the index the other one built.
+        engine_dir = data_dir / "engines" / self.id / (dataset + (".s3" if storage == "s3" else ""))
         e.update(
             {
                 "VECTORBENCH_DATA_DIR": str(data_dir),
                 "VECTORBENCH_DATASET": dataset,
                 "VECTORBENCH_DATASET_DIR": str(data_dir / dataset),
-                "VECTORBENCH_ENGINE_DIR": str(data_dir / "engines" / self.id / dataset),
+                "VECTORBENCH_ENGINE_DIR": str(engine_dir),
+                "VECTORBENCH_STORAGE": storage,
                 "VECTORBENCH_METRIC": family.metric,
                 "VECTORBENCH_DIMS": str(family.dims),
                 "VECTORBENCH_CPUSET": cpuset or "",
@@ -80,6 +88,8 @@ class Participant:
                 "VECTORBENCH_PARTICIPANT": self.id,
             }
         )
+        if s3_cache_gib is not None:
+            e["VECTORBENCH_S3_CACHE_GIB"] = str(s3_cache_gib)
         for k, v in (self.settings.get("env") or {}).items():
             e.setdefault(f"VB_{str(k).upper()}", str(v))
         for k, v in (index or {}).items():
@@ -121,6 +131,14 @@ class Participant:
                 log.warning("%s: still answering 60s after stop; continuing", self.id)
                 break
             time.sleep(0.2)
+
+    def drop_local_copies(self, env: dict[str, str]) -> bool:
+        """s3 storage, engine stopped: the optional `drop-local-copies` deletes the engine's local
+        copies of object-store data, so the next start reads the store. False when there is none."""
+        if not os.access(self.dir / "drop-local-copies", os.X_OK):
+            return False
+        self.run("drop-local-copies", env, timeout=600)
+        return True
 
     def install(self, env: dict[str, str]) -> None:
         self.run("install", env, timeout=3600, capture=False)
@@ -296,11 +314,13 @@ class Participant:
         d.mkdir(exist_ok=True)
         return d
 
-    def result_path(self, dataset: str, label: str | None = None) -> Path:
-        stem = f"{self.id}_{label}_{dataset}" if label else f"{self.id}_{dataset}"
-        return self.results_dir() / f"{stem}.json"
+    def result_path(self, dataset: str, label: str | None = None, storage: str = "local") -> Path:
+        """results/<participant>[_<label>][_s3]_<dataset>.json: s3 storage is a column of its own."""
+        parts = [self.id] + ([label] if label else []) + (["s3"] if storage == "s3" else []) + [dataset]
+        return self.results_dir() / ("_".join(parts) + ".json")
 
-    def load_record_path(self, dataset: str) -> Path:
+    def load_record_path(self, dataset: str, storage: str = "local") -> Path:
+        """results/load/<dataset>[.s3].json; an s3 run never reads the local build's record."""
         d = self.results_dir() / "load"
         d.mkdir(exist_ok=True)
-        return d / f"{dataset}.json"
+        return d / f"{dataset}{'.s3' if storage == 's3' else ''}.json"

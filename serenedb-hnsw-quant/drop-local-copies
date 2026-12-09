@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# s3 storage, server stopped: delete its copies of object-store blocks (temp/external_file_cache), which
+# a restart keeps, so the next start reads the store. In docker mode the files belong to the image's uid
+# and go through a throwaway root container, as in ./install.
+set -euo pipefail
+cd "$(dirname "$0")"
+source ./common.sh
+
+dir="$(server_dir)/temp"
+[[ -d "$dir/external_file_cache" ]] || exit 0
+if [[ -n "$VB_BINARY" ]]; then
+    rm -rf "${dir:?}/external_file_cache"
+else
+    docker run --rm -v "$dir":/t alpine rm -rf /t/external_file_cache
+fi
