@@ -1,0 +1,82 @@
+{
+ "dataset": "wiki-v3-1024-247m",
+ "participant": "pgvector-hnsw",
+ "load_time": 17561.922791787,
+ "load_phases": {
+  "ingest": 6131.804,
+  "analyze": 2.283,
+  "index": 9061.227,
+  "vacuum": 1930.527,
+  "btree": 91.15,
+  "settle": 340.918
+ },
+ "disk_bytes": 1510264911551,
+ "disk_info": {
+  "rows": 246838423,
+  "segments": 8,
+  "partitions": 8,
+  "index_bytes": 107107966976,
+  "table_bytes": 1392743620608,
+  "main_fork_bytes": 27662917632,
+  "btree_bytes": 10404585472,
+  "ddl": [
+   "CREATE INDEX items_p0_emb_hnsw ON items_p0 USING hnsw ((binary_quantize(emb)::bit(1024)) bit_hamming_ops) WITH (m = 16, ef_construction = 256)",
+   "CREATE INDEX items_p1_emb_hnsw ON items_p1 USING hnsw ((binary_quantize(emb)::bit(1024)) bit_hamming_ops) WITH (m = 16, ef_construction = 256)",
+   "CREATE INDEX items_p2_emb_hnsw ON items_p2 USING hnsw ((binary_quantize(emb)::bit(1024)) bit_hamming_ops) WITH (m = 16, ef_construction = 256)",
+   "CREATE INDEX items_p3_emb_hnsw ON items_p3 USING hnsw ((binary_quantize(emb)::bit(1024)) bit_hamming_ops) WITH (m = 16, ef_construction = 256)",
+   "CREATE INDEX items_p4_emb_hnsw ON items_p4 USING hnsw ((binary_quantize(emb)::bit(1024)) bit_hamming_ops) WITH (m = 16, ef_construction = 256)",
+   "CREATE INDEX items_p5_emb_hnsw ON items_p5 USING hnsw ((binary_quantize(emb)::bit(1024)) bit_hamming_ops) WITH (m = 16, ef_construction = 256)",
+   "CREATE INDEX items_p6_emb_hnsw ON items_p6 USING hnsw ((binary_quantize(emb)::bit(1024)) bit_hamming_ops) WITH (m = 16, ef_construction = 256)",
+   "CREATE INDEX items_p7_emb_hnsw ON items_p7 USING hnsw ((binary_quantize(emb)::bit(1024)) bit_hamming_ops) WITH (m = 16, ef_construction = 256)"
+  ],
+  "vector_columns": "emb vector(1024)",
+  "server": "18.7 (Debian 18.7-1.pgdg13+2)",
+  "pgvector": "0.8.7",
+  "index": {
+   "kind": "hnsw",
+   "type": "bit",
+   "quant": "binary",
+   "metric": "ip",
+   "m": 16,
+   "ef_construction": 256,
+   "opclass": "bit_hamming_ops",
+   "build_workers": 95,
+   "maintenance_work_mem": "32GB",
+   "inline": false,
+   "partitions": 8,
+   "build_concurrency": 1,
+   "autovacuum_while_loading": false,
+   "settle_vacuum": true
+  },
+  "vacuum_seconds": 10991.7
+ },
+ "memory_peak_load": 194759819264,
+ "version": "0.8.7 (PostgreSQL 18.7)",
+ "date": "2026-11-30",
+ "index": {
+  "params": {
+   "relation": "items",
+   "type": "bit",
+   "inline": false,
+   "partitions": 8,
+   "order": "binary_quantize(emb)::bit(1024) <~> binary_quantize($q)::bit(1024)",
+   "head": "(SELECT id, emb FROM ",
+   "limit": "($k * {os})::int) c ORDER BY emb <#> $q LIMIT $k",
+   "max_scan_tuples": 2000000,
+   "scan_mem_multiplier": 4,
+   "m": 16,
+   "ef_construction": 256,
+   "build_workers": 95,
+   "build_concurrency": 1,
+   "shared_buffers": "140GB",
+   "maintenance_work_mem": "32GB",
+   "prewarm": "hot",
+   "load_shared_buffers": "16GB",
+   "effective_cache_size": "160GB",
+   "autovacuum": false,
+   "vacuum": true,
+   "dims": 1024,
+   "metric": "ip"
+  }
+ }
+}

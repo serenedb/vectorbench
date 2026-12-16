@@ -1,0 +1,54 @@
+{
+ "dataset": "wiki-v3-1024-10m",
+ "participant": "pgvector-hnsw",
+ "load_time": 1520.0735468419998,
+ "load_phases": {
+  "ingest": 335.854,
+  "analyze": 1.716,
+  "index": 1055.347,
+  "btree": 51.785,
+  "settle": 74.929
+ },
+ "disk_bytes": 110411953855,
+ "disk_info": {
+  "rows": 10000000,
+  "segments": 1,
+  "index_bytes": 27272970240,
+  "table_bytes": 82690646016,
+  "btree_bytes": 440131584,
+  "ddl": "CREATE INDEX items_emb_hnsw ON items USING hnsw (emb_h halfvec_ip_ops) WITH (m = 16, ef_construction = 256)",
+  "vector_columns": "emb vector(1024), emb_h halfvec(1024) STORAGE PLAIN GENERATED ALWAYS AS (emb::halfvec(1024)) STORED",
+  "server": "18.7 (Debian 18.7-1.pgdg13+2)",
+  "pgvector": "0.8.7",
+  "index": {
+   "kind": "hnsw",
+   "type": "halfvec",
+   "quant": "fp16",
+   "metric": "ip",
+   "m": 16,
+   "ef_construction": 256,
+   "opclass": "halfvec_ip_ops",
+   "build_workers": 95,
+   "maintenance_work_mem": "64GB"
+  }
+ },
+ "memory_peak_load": 182547816448,
+ "version": "0.8.7 (PostgreSQL 18.7)",
+ "date": "2026-11-27",
+ "index": {
+  "params": {
+   "relation": "items",
+   "type": "halfvec",
+   "order": "emb_h <#> $q::halfvec(1024)",
+   "m": 16,
+   "ef_construction": 256,
+   "build_workers": 95,
+   "shared_buffers": "96GB",
+   "maintenance_work_mem": "64GB",
+   "prewarm": "heap",
+   "shm_size": "72GB",
+   "dims": 1024,
+   "metric": "ip"
+  }
+ }
+}
