@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# One-time setup: have the image present (pull only if the tag is not local), remove any container of this
+# name and wipe the engine directory, so ./load builds from an empty engine.
+set -euo pipefail
+cd "$(dirname "$0")"
+source ./common.sh
+
+command -v docker >/dev/null || { echo "docker not on PATH" >&2; exit 1; }
+docker info >/dev/null 2>&1  || { echo "docker daemon not reachable" >&2; exit 1; }
+command -v curl >/dev/null   || { echo "curl not on PATH (./check and ./version use it)" >&2; exit 1; }
+
+# ./load and client.py run on the host: the interpreter they use must have the drivers.
+"$PY" -c 'import numpy, pyarrow, orjson, pymysql' 2>/dev/null \
+    || { echo "$PY lacks numpy, pyarrow, orjson or pymysql (pip install -e . at the repo root)" >&2; exit 1; }
+
+echo "Manticore image: $VB_IMAGE"
+if docker image inspect "$VB_IMAGE" >/dev/null 2>&1; then
+    echo "  using local image (not pulling)"
+else
+    docker pull --quiet "$VB_IMAGE" >/dev/null
+fi
+
+docker rm -f "$VB_CONTAINER" >/dev/null 2>&1 || true
+
+# searchd runs as the image's manticore user and owns what it wrote; finish from a throwaway root container.
+if [[ -e "$VECTORBENCH_ENGINE_DIR" ]]; then
+    rm -rf "$VECTORBENCH_ENGINE_DIR" 2>/dev/null || true
+    if [[ -e "$VECTORBENCH_ENGINE_DIR" ]]; then
+        parent=$(cd "$(dirname "$VECTORBENCH_ENGINE_DIR")" && pwd)
+        docker run --rm --user 0:0 --entrypoint rm -v "${parent}:/w" "$VB_IMAGE" \
+            -rf "/w/$(basename "$VECTORBENCH_ENGINE_DIR")"
+    fi
+fi
+mkdir -p "$VECTORBENCH_ENGINE_DIR/data" "$VECTORBENCH_ENGINE_DIR/log"

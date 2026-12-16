@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Whole recipe: create the table, insert, flush the RAM chunk into disk chunks, merge to the configured count.
+# Blocks until the table is settled.
+set -euo pipefail
+cd "$(dirname "$0")"
+python=${VECTORBENCH_PYTHON:-}
+if [[ -z "$python" ]]; then
+    if [[ -x ../.venv/bin/python ]]; then python=../.venv/bin/python; else python=python3; fi
+fi
+exec "$python" load.py

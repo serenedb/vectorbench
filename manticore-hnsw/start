@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Start searchd detached and return at once. Readiness is ./check's business: the driver times startup from
+# this call to the first successful ./check, so nothing here may wait.
+set -euo pipefail
+cd "$(dirname "$0")"
+source ./common.sh
+
+mkdir -p "$VECTORBENCH_ENGINE_DIR/data" "$VECTORBENCH_ENGINE_DIR/log"
+engine_dir=$(realpath "$VECTORBENCH_ENGINE_DIR")
+
+# Resume the existing container only if it mounts this dataset's storage; one left by another dataset size
+# is replaced, or it would answer this dataset's queries from the other one's data.
+state=$(docker inspect -f '{{.State.Status}}' "$VB_CONTAINER" 2>/dev/null || true)
+if [[ -n "$state" ]]; then
+    mounted=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/manticore"}}{{.Source}}{{end}}{{end}}' "$VB_CONTAINER")
+    if [[ "$mounted" == "$engine_dir/data" ]]; then
+        if [[ "$state" == running ]]; then [[ -f "$PREWARMED" ]] || prewarm; exit 0; fi
+        docker start "$VB_CONTAINER" >/dev/null
+        prewarm
+        exit 0
+    fi
+    docker stop --time 600 "$VB_CONTAINER" >/dev/null
+    docker rm "$VB_CONTAINER" >/dev/null
+fi
+
+refuse_foreign_port
+write_conf
+
+limits=()
+[[ -n "$VECTORBENCH_CPUSET" ]] && limits+=(--cpuset-cpus "$VECTORBENCH_CPUSET")
+[[ -n "$VECTORBENCH_MEMORY" ]] && limits+=(--memory "$VECTORBENCH_MEMORY" --memory-swap "$VECTORBENCH_MEMORY")
+
+# Host networking like every other participant. searchd keeps every file of every disk chunk open; Docker's
+# default soft limit of 1024 descriptors is too low for that.
+docker run -d --name "$VB_CONTAINER" \
+    "${limits[@]}" \
+    --network host \
+    --ulimit nofile=131072:131072 --ulimit memlock=-1:-1 \
+    -v "${engine_dir}/data:/var/lib/manticore" \
+    -v "${engine_dir}/log:/var/log/manticore" \
+    -v "${engine_dir}/manticore.conf:/vectorbench/manticore.conf:ro" \
+    "$VB_IMAGE" searchd -c /vectorbench/manticore.conf --nodetach >/dev/null
+prewarm

@@ -13,6 +13,7 @@ dependencies = [
   "huggingface_hub>=0.30",
   "psycopg[binary]>=3.2",
   "qdrant-client>=1.12",
+  "pymysql>=1.1",
 ]
 
 [project.optional-dependencies]

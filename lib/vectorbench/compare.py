@@ -89,10 +89,10 @@ class Build:
 _BITS = {
     "none": 32, "1x": 32, "fp32": 32,
     "fp16": 16, "2x": 16, "sq16": 16,
-    "sq8": 8, "int8": 8, "int8_hnsw": 8, "byte": 8, "4x": 8, "scalar": 8,
+    "sq8": 8, "int8": 8, "int8_hnsw": 8, "byte": 8, "4x": 8, "scalar": 8, "8bit": 8,
     "sq4": 4, "int4_hnsw": 4, "8x": 4,
     "16x": 2, "tq": 2,
-    "binary": 1, "bbq": 1, "bbq_hnsw": 1, "32x": 1,
+    "binary": 1, "bbq": 1, "bbq_hnsw": 1, "32x": 1, "1bit": 1, "1bitsimple": 1,
 }
 
 

@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Exit 0 only when searchd answers and the first vector query (started by ./start) has answered too. Polled
+# every 100 ms for startup timing, so it must be cheap and must not wait.
+set -euo pipefail
+cd "$(dirname "$0")"
+source ./common.sh
+engine_answers
+[[ -f "$PREWARMED" ]]

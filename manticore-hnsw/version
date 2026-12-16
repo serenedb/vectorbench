@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Version of the running server (not the image tag): the first word of SHOW STATUS 'version'.
+set -euo pipefail
+cd "$(dirname "$0")"
+source ./common.sh
+sql_http "SHOW STATUS LIKE 'version'" | python3 -c '
+import json, sys
+rows = json.load(sys.stdin)[0]["data"]
+print(str(list(rows[0].values())[-1]).split()[0] if rows else "unknown")'

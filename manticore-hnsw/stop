@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Graceful stop; returns when the container has exited. searchd saves the RAM chunk on shutdown (empty after
+# ./load), so the timeout only matters if a load was interrupted.
+set -euo pipefail
+cd "$(dirname "$0")"
+source ./common.sh
+docker stop --time 600 "$VB_CONTAINER" >/dev/null 2>&1 || true
+rm -f "$PREWARMED"
