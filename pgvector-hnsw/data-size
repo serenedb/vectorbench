@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Bytes on disk of the database: table, TOAST and every index; WAL excluded.
+set -euo pipefail
+cd "$(dirname "$0")"
+source ./common.sh
+sql "SELECT pg_database_size('postgres')"

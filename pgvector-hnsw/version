@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# pgvector extension version and the server it runs in, e.g. "0.8.7 (PostgreSQL 18.1)".
+set -euo pipefail
+cd "$(dirname "$0")"
+source ./common.sh
+ext="$(sql "SELECT extversion FROM pg_extension WHERE extname = 'vector'" 2>/dev/null || true)"
+pg="$(sql "SHOW server_version" 2>/dev/null | cut -d' ' -f1 || true)"
+echo "${ext:-unknown} (PostgreSQL ${pg:-unknown})"

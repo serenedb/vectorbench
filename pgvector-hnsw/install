@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# One-time setup: make sure the image exists locally, remove any previous container, and wipe the engine
+# data directory so ./load starts from an empty engine.
+set -euo pipefail
+cd "$(dirname "$0")"
+source ./common.sh
+
+command -v docker >/dev/null || { echo "docker not on PATH" >&2; exit 1; }
+docker info >/dev/null 2>&1 || { echo "docker daemon not reachable (is $(id -un) in the docker group?)" >&2; exit 1; }
+
+echo "pgvector image: $VB_IMAGE"
+if docker image inspect "$VB_IMAGE" >/dev/null 2>&1; then
+    echo "  using local image (not pulling)"
+else
+    docker pull --quiet "$VB_IMAGE" >/dev/null
+fi
+
+docker rm -f "$VB_CONTAINER" >/dev/null 2>&1 || true
+if [[ -d "$VECTORBENCH_ENGINE_DIR" ]]; then
+    # Files inside are owned by the image's postgres uid; remove them through a throwaway root container.
+    docker run --rm -v "$(dirname "$VECTORBENCH_ENGINE_DIR")":/w alpine \
+        rm -rf "/w/$(basename "$VECTORBENCH_ENGINE_DIR")" >/dev/null 2>&1 || rm -rf "$VECTORBENCH_ENGINE_DIR"
+fi
+mkdir -p "$PGDATA_HOST"
+chmod 777 "$VECTORBENCH_ENGINE_DIR"

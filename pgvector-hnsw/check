@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Exit 0 iff the server answers and the startup warm-up (pg_prewarm plus one HNSW query) has finished.
+set -euo pipefail
+cd "$(dirname "$0")"
+source ./common.sh
+engine_answers
+[[ -f "$PREWARMED" ]]

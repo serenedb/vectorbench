@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Start the engine detached and return at once; the driver polls ./check for readiness and times the
+# gap (that is the startup sample), so this script must not wait itself.
+set -euo pipefail
+cd "$(dirname "$0")"
+source ./common.sh
+
+# Resume the existing container only if it mounts this dataset's storage; one left by another dataset
+# size is replaced, or it would answer this dataset's queries from the other one's data.
+if docker inspect "$VB_CONTAINER" >/dev/null 2>&1; then
+    mounted="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql"}}{{.Source}}{{end}}{{end}}' "$VB_CONTAINER")"
+    if [[ "$mounted" == "$(realpath "$PGDATA_HOST")" ]]; then
+        state="$(docker inspect -f '{{.State.Status}}' "$VB_CONTAINER")"
+        if [[ "$state" == "running" ]]; then [[ -f "$PREWARMED" ]] || prewarm; exit 0; fi
+    else
+        docker stop --time 300 "$VB_CONTAINER" >/dev/null
+    fi
+    # A stopped container is recreated, not restarted: `docker start` would keep the settings it was created with
+    # (the loading-time shared_buffers, for one), and the data lives in the bind mount anyway.
+    docker rm "$VB_CONTAINER" >/dev/null
+fi
+
+refuse_foreign_port
+mkdir -p "$PGDATA_HOST"
+
+caps=()
+[[ -n "$VECTORBENCH_CPUSET" ]] && caps+=(--cpuset-cpus "$VECTORBENCH_CPUSET")
+[[ -n "$VECTORBENCH_MEMORY" ]] && caps+=(--memory "$VECTORBENCH_MEMORY" --memory-swap "$VECTORBENCH_MEMORY")
+
+# Parallel index builds put their shared graph in dynamic shared memory (/dev/shm), and Postgres reserves
+# the whole maintenance_work_mem for it up front; pgvector's README asks for --shm-size at least that large.
+# Graphs built at the same time each reserve their own, so the default is build_concurrency of them.
+if [[ -n "${VB_INDEX_SHM_SIZE:-}" ]]; then
+    shm="$VB_INDEX_SHM_SIZE"
+else
+    mwm_gb="$(printf '%s' "$VB_INDEX_MAINTENANCE_WORK_MEM" | tr '[:lower:]' '[:upper:]' | sed -E 's/^([0-9]+)GB$/\1/')"
+    [[ "$mwm_gb" =~ ^[0-9]+$ ]] || { echo "maintenance_work_mem must be given in GB, got $VB_INDEX_MAINTENANCE_WORK_MEM" >&2; exit 1; }
+    shm="$(( mwm_gb * ${VB_INDEX_BUILD_CONCURRENCY:-1} + 1 ))GB"
+fi
+shm="$(printf '%s' "$shm" | tr '[:upper:]' '[:lower:]' | sed -E 's/b$//')"
+
+# Server settings, the PgTune shape for a dedicated 96-vCPU / 185 GB machine on SSD, plus:
+#   wal_level=minimal: COPY into the table created in the same transaction and CREATE INDEX write no WAL
+#     (the files are fsynced at commit instead); every write is still durable.
+#   jit=off: JIT compilation only ever triggers on the exact (sequential) scans and costs more than it saves.
+# shared_buffers while loading (no completed load yet): COPY writes the TOAST pages through shared_buffers with
+# no ring buffer, so a large setting fills with dirty pages and leaves the encoders and the index build short of
+# RAM. The query-time value is for the graph and the table's main fork.
+shared_buffers="$VB_INDEX_SHARED_BUFFERS"
+[[ ! -f "$LOADED" && -n "${VB_INDEX_LOAD_SHARED_BUFFERS:-}" ]] && shared_buffers="$VB_INDEX_LOAD_SHARED_BUFFERS"
+
+docker run -d \
+    --name "$VB_CONTAINER" \
+    --network host \
+    --shm-size "$shm" \
+    "${caps[@]}" \
+    -e POSTGRES_HOST_AUTH_METHOD=trust \
+    -v "${PGDATA_HOST}:/var/lib/postgresql" \
+    "$VB_IMAGE" \
+    -c port="$VB_PORT" \
+    -c listen_addresses=127.0.0.1 \
+    -c max_connections=200 \
+    -c shared_buffers="$shared_buffers" \
+    -c maintenance_work_mem="$VB_INDEX_MAINTENANCE_WORK_MEM" \
+    -c work_mem="$VB_INDEX_WORK_MEM" \
+    -c effective_cache_size="$VB_INDEX_EFFECTIVE_CACHE_SIZE" \
+    -c max_worker_processes=128 \
+    -c max_parallel_workers=96 \
+    -c max_parallel_maintenance_workers=95 \
+    -c max_parallel_workers_per_gather=2 \
+    -c random_page_cost=1.1 \
+    -c effective_io_concurrency=200 \
+    -c wal_level=minimal \
+    -c max_wal_senders=0 \
+    -c max_wal_size=64GB \
+    -c checkpoint_timeout=30min \
+    -c checkpoint_completion_target=0.9 \
+    -c jit=off \
+    -c log_min_messages=warning \
+    -c log_checkpoints=on >/dev/null
+prewarm

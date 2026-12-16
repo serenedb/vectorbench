@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Graceful stop (the image's stop signal is SIGINT, Postgres' fast shutdown with a final checkpoint);
+# returns when the server has exited.
+set -euo pipefail
+cd "$(dirname "$0")"
+source ./common.sh
+docker stop -t 300 "$VB_CONTAINER" >/dev/null 2>&1 || true

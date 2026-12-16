@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# The whole recipe, inside one timer: table, COPY of every shard, the HNSW index, the B-tree indexes on the
+# filter columns, ANALYZE and a checkpoint. Prints the VECTORBENCH_PHASES and VECTORBENCH_INFO tags.
+set -euo pipefail
+cd "$(dirname "$0")"
+source ./common.sh
+: "${VECTORBENCH_DATASET_DIR:?VECTORBENCH_DATASET_DIR must point at the prepared dataset}"
+rm -f "$LOADED"
+"$PY" ./load.py
+touch "$LOADED"

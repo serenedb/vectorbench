@@ -1,0 +1,169 @@
+participant:
+  name: pgvector HNSW
+  system: pgvector
+  family: hnsw
+  tags: [C, PostgreSQL, pgvector, Postgres-wire]
+
+# Postgres reads its files with pread into shared_buffers; nothing is memory-mapped.
+evict_mapped: []
+
+env:
+  port: 5501
+  container: vectorbench-pgvector-hnsw
+  image: pgvector/pgvector:0.8.7-pg18-trixie
+
+connection:
+  host: 127.0.0.1
+  port: 5501
+  user: postgres
+  dbname: postgres
+
+# An approximate plan reads the HNSW index (items_emb_hnsw, or items_p<N>_emb_hnsw per partition) or, on the points that force the B-tree plan, a
+# B-tree on the filtered column; a sequential scan is a fallback and fails the group. Exact plans never read
+# the HNSW index.
+plan_rules:
+  approximate: [["emb_hnsw", "Bitmap Index Scan on items_"]]
+  approximate_not: ["Seq Scan"]
+  exact_not: [emb_hnsw]
+
+# Ladder knob (queries.sql): ef is hnsw.ef_search on the HNSW plan, or "btree" for the B-tree plan (the B-tree on
+# the filtered column finds the matching rows, Postgres sorts them by the same halfvec distance; the far cluster at
+# 100k and 247M sorts them by the float32 distance); one point per value, so a plan the beam does not affect is
+# measured once.
+defaults:
+  # type: what the graph stores (vector | halfvec | bit); inline: a stored column (true) or an expression index
+  # (false); partitions: graphs, one per range partition of the table. order / head / limit shape the query
+  # (queries.sql): the ORDER BY the graph answers, and an optional rerank around it.
+  index: {relation: items, type: halfvec, inline: true, partitions: 1,
+          order: "emb_h <#> $q::halfvec(1024)", head: "", limit: "$k",
+          max_scan_tuples: 2000000, scan_mem_multiplier: 20,
+          m: 16, ef_construction: 256, build_workers: 95, build_concurrency: 1,
+          shared_buffers: 8GB, maintenance_work_mem: 8GB, prewarm: all}
+  ladder: {ef: [10, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1000]}
+
+datasets:
+  wiki-v3-1024:
+    # Development slice, built the 247M way so `vectorbench check` covers it: 8 partitions, a 1-bit graph per
+    # partition (an expression index), the float32 rerank.
+    100k:
+      index: &bit247 {type: bit, inline: false, partitions: 8,
+                      order: "binary_quantize(emb)::bit(1024) <~> binary_quantize($q)::bit(1024)",
+                      head: "(SELECT id, emb FROM ", limit: "($k * {os})::int) c ORDER BY emb <#> $q LIMIT $k",
+                      build_workers: 11, build_concurrency: 8, maintenance_work_mem: 1GB}
+      ladder: {ef: [40, 200, 1000], os: [4, 20]}
+      # The far cluster as at 247M, so the check covers its B-tree plan.
+      groups:
+        "xcorr/*": &xcorr_btree {index: {order: "emb <#> $q", head: "", limit: "$k"}, ladder: {ef: [btree]}}
+    # Everything in RAM. shared_buffers holds the table's main fork with the inline halfvec column (~25 GB),
+    # the graph (~25 GB) and the B-trees, read in at startup; the float32 vectors in TOAST (~51 GB), which only
+    # the exact queries read, stay in the OS page cache.
+    10m:
+      index: {shared_buffers: 96GB, maintenance_work_mem: 64GB, shm_size: 72GB, prewarm: heap}
+      ladder: {ef: [10, 12, 14, 16, 20, 24, 28, 32, 40, 48, 56, 64, 80, 96, 128, 160, 192, 256, 320, 384, 512, 640, 768, 896, 1000]}
+      groups:
+        # k above ef_search is filled by the iterative scan, so the beam can start below k.
+        "*/100":  {ladder: {ef: [10, 16, 24, 32, 40, 48, 64, 80, 100, 128, 160, 192, 256, 320, 384, 512, 640, 768, 896, 1000]}}
+        "*/1000": {ladder: {ef: [10, 20, 40, 60, 80, 100, 150, 200, 300, 400, 500, 700, 1000]}}
+        # 1% filters, both plans. The HNSW plan holds recall 0.926 up to ef 64 and climbs to 0.952 at 1000 for
+        # k = 10, ~25-45 ms a query; at k = 100 it gives 0.96-0.97 at ~300 ms under 32 clients, and the B-tree plan,
+        # which scores all ~100K matching rows, gives 1.0 at about the same speed. At k = 1000 the HNSW walk takes
+        # ~1.5 s for 0.98 and only the B-tree plan runs.
+        "eq-1/10":      &both10  {ladder: {ef: [10, 16, 32, 64, 128, 192, 256, 384, 512, 640, 768, 896, 1000, btree]}}
+        "range-1/10":   *both10
+        "and-1/10":     *both10
+        # corr reaches 0.95 between ef 128 and 192 at k = 10 and between 256 and 1000 at k = 100; the fill-in run
+        # (2026-11-30) puts points inside both gaps.
+        "corr/10":      {ladder: {ef: [10, 16, 32, 64, 96, 128, 144, 160, 176, 192, 224, 256, 384, 512, 640, 768, 896, 1000, btree]}}
+        "eq-1/100":     &both100 {ladder: {ef: [16, 64, 256, 1000, btree]}}
+        "range-1/100":  *both100
+        "and-1/100":    *both100
+        "corr/100":     {ladder: {ef: [16, 64, 128, 256, 320, 384, 448, 512, 640, 768, 1000, btree]}}
+        "eq-1/1000":    &btree   {ladder: {ef: [btree]}}
+        "range-1/1000": *btree
+        "and-1/1000":   *btree
+        "corr/1000":    {ladder: {ef: [100, 300, 1000, btree]}}
+        # 0.1%: the B-tree plan answers exactly in ~20 ms single-client; the HNSW walk needs ~160 ms for 0.97 at k = 10.
+        "eq-0.1/10":    *btree
+        "eq-0.1/100":   *btree
+        # The farthest cluster: the HNSW walk never reaches it (recall 0.01 after 2M visited tuples, 9 s a query).
+        "xcorr/10":     *btree
+        "xcorr/100":    *btree
+        "xcorr/1000":   *btree
+    # 247M: the float32 vectors (~1.35 TB in TOAST) stay on disk and every rerank reads them; RAM holds what every
+    # query touches, read into shared_buffers at startup (prewarm: hot): the 8 graphs of 1-bit codes (~417 B a row,
+    # ~103 GB), the table's main fork (~109 B a row, ~27 GB) and the TOAST index (~64 B a row, ~16 GB; one lookup per
+    # reranked vector, 1.5x the throughput warm in the pilot); measured after the load: 99.8 + 25.8 + 15.5 = 141.1 GiB,
+    # but 32 backends and the 32 client processes need ~21 GiB beside shared_buffers at the peak of a group
+    # (MemAvailable fell to 2.8 GiB with 145 GB), so shared_buffers is 135 GB: the graphs and the main fork
+    # (125.6 GiB) stay whole, the TOAST index ~60%. Every query runs one HNSW scan per partition and each scan may use
+    # scan_mem_multiplier x work_mem (64MB): at 4, 32 clients x 8 scans x 256 MB ran the machine out of memory on
+    # eq-10/1000 at os 15 (an OOM kill restarted Postgres); at 1 the same load peaked at 7.9 GiB. One 247M graph
+    # would need ~200 GB to build in memory,
+    # so the table is 8 range partitions with a graph each, built one at a time with 95 workers (a build keeps all
+    # 96 vCPUs busy, 963 s per 30.85M-row partition in the pilot); maintenance_work_mem holds one partition's graph.
+    247m:
+      # load_shared_buffers: the value while loading. COPY writes the TOAST pages through shared_buffers with no ring
+      # buffer; the 30.85M-row pilot filled 130 GB of them and left the machine 2 GB of RAM.
+      index: {<<: *bit247, build_workers: 95, build_concurrency: 1, maintenance_work_mem: 32GB,
+              shared_buffers: 135GB, load_shared_buffers: 16GB, effective_cache_size: 160GB, prewarm: hot,
+              scan_mem_multiplier: 1, autovacuum: false, vacuum: true}
+      # Knobs: ef, the beam in each partition's graph, and os, the oversample: k x os rows are taken by Hamming distance
+      # (the partitions' scans merged in distance order) and re-scored with the float32 vectors. Every re-scored row
+      # is a TOAST read, one 8 KB block in the pilot, so os sets the I/O; ef sets the quality of what is re-scored.
+      # The ladders below are read off a calibration pass on this build (2026-11-30, 100-200 queries a point): each
+      # group's points bracket its rows' recall bars within 0.02. range-10 and range-1 / and-1 are uncorrelated
+      # filters of the same selectivities as eq-10 and eq-1 and share their ladders (range-10/10 calibrated at
+      # 0.916 against eq-10/10's 0.920 at the same point). Where recall stops short of a bar (unfiltered 0.99,
+      # eq-0.1 at k = 1000: the post-filtered walk hits its limits at ~0.68) a few points show the plateau.
+      ladder: {ef: [200, 1000], os: [10, 15, 20, 30, 50, 100, 200]}
+      groups:
+        # none/10: ef 200 os 20 = 0.905, ef 1000 os 20-50 = 0.942-0.961, ef 1000 os 200 = 0.984 (top ~0.986).
+        "none/10":       {ladder: {ef: [200, 1000], os: [10, 15, 20, 30, 50, 100, 200]}}
+        # none/100: ef 200 os 10 = 0.879, os 20 = 0.929, os 50 = 0.969 (top ~0.983).
+        "none/100":      {ladder: {ef: [200], os: [10, 12, 15, 20, 25, 30, 40, 50]}}
+        # none/1000: os 5 = 0.819, os 10 = 0.918, os 15 = 0.940.
+        "none/1000":     {ladder: {ef: [1000], os: [7, 8, 10, 12, 15, 20, 25]}}
+        # eq-10 / range-10: k = 10 ef 200 os 20 = 0.920, os 50 = 0.965; k = 100 os 10 = 0.908, os 20 = 0.952;
+        # k = 1000 os 10 = 0.936, os 15 = 0.956.
+        "eq-10/10":      &f10_10   {ladder: {ef: [200, 1000], os: [20, 30, 40, 50]}}
+        "range-10/10":   *f10_10
+        "eq-10/100":     &f10_100  {ladder: {ef: [200], os: [10, 15, 20, 25]}}
+        "range-10/100":  *f10_100
+        "eq-10/1000":    &f10_1000 {ladder: {ef: [1000], os: [10, 12, 15]}}
+        "range-10/1000": *f10_1000
+        # eq-1 / range-1 / and-1: k = 10 ef 1000 os 20 = 0.957, os 50 = 0.979, os 100 = 0.996 (ef 1000 is also the
+        # faster beam here); k = 100 os 10 = 0.924, os 20 = 0.968; k = 1000 os 10 = 0.946, os 20 = 0.950 (plateau).
+        # and-1/10 has os 25 besides: the final pass measured os 20 = 0.949 and os 30 = 0.973, a 0.024 bracket of
+        # 0.95, so the group was re-run with the point between them.
+        "eq-1/10":       &f1_10    {ladder: {ef: [1000], os: [10, 15, 20, 30, 50, 75, 100]}}
+        "range-1/10":    *f1_10
+        "and-1/10":      {ladder: {ef: [1000], os: [10, 15, 20, 25, 30, 50, 75, 100]}}
+        "eq-1/100":      &f1_100   {ladder: {ef: [1000], os: [10, 12, 15, 20]}}
+        "range-1/100":   *f1_100
+        "and-1/100":     *f1_100
+        "eq-1/1000":     &f1_1000  {ladder: {ef: [1000], os: [5, 10, 20]}}
+        "range-1/1000":  *f1_1000
+        "and-1/1000":    *f1_1000
+        # eq-0.1: k = 10 os 20 = 0.963 (the lowest calibrated); k = 100 os 20 = 0.949, os 50 = 0.951 (plateau);
+        # k = 1000 ~0.68 at every os. eq-0.1/10 has os 12 besides: the final pass measured os 10 = 0.926 and
+        # os 15 = 0.951, a 0.025 bracket of 0.95, so the group was re-run with the point between them.
+        "eq-0.1/10":     {ladder: {ef: [1000], os: [5, 10, 12, 15, 20]}}
+        "eq-0.1/100":    {ladder: {ef: [1000], os: [10, 20, 30, 50]}}
+        "eq-0.1/1000":   {ladder: {ef: [1000], os: [2, 5]}}
+        # corr (the query's own cluster): k = 10 ef 1000 os 20 = 0.938, os 50 = 0.959; k = 100 os 20 = 0.947,
+        # os 50 = 0.977; k = 1000 os 10 = 0.931, os 15 = 0.953.
+        "corr/10":       {ladder: {ef: [200, 1000], os: [20, 30, 40, 50]}}
+        "corr/100":      {ladder: {ef: [1000], os: [15, 20, 25, 30]}}
+        "corr/1000":     {ladder: {ef: [1000], os: [10, 12, 15]}}
+        # lang: ef 1000 os 20 = 0.928, os 50 = 0.968; xlang: ef 1000 os 100 = 0.921, os 200 = 0.958.
+        "lang/10":       {ladder: {ef: [200, 1000], os: [20, 30, 40, 50]}}
+        "xlang/10":      {ladder: {ef: [1000], os: [100, 130, 160, 200]}}
+        # The farthest cluster: the HNSW walk never reaches it (2026-12-01 pass: recall 0.0002 at ef 1000 os 20 with
+        # 20,000 tuples a partition, 5.1 QPS at k = 10; 0.01 at 10M after 2M visited tuples), so, as at 10M, the
+        # group runs the B-tree plan only (2026-12-14): the B-tree on cluster finds the matching rows and they are
+        # sorted by the float32 distance, the exact query's shape. The plan reads every matching row's float32
+        # vector from TOAST whatever it sorts by, and a Hamming sort with a rerank on top loses recall (0.943 at
+        # os 20 on the 100k slice, where the rerank covers 200 of ~350 rows: 1-bit codes order far vectors poorly).
+        # The 10,000 queries name 7 far clusters (16K to 2.47M rows); the query slices read 5 of them (16K to 268K
+        # rows, ~400K in all), so after the first queries of a group they are in memory.
+        "xcorr/*":       *xcorr_btree
