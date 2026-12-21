@@ -11,7 +11,7 @@ evict_mapped: [.col]
 env:
   port: 5500
   container: vectorbench-serenedb-hnsw-quant
-  image: serenedb/serenedb:26.11.1
+  image: serenedb/serenedb:26.12.1
   index_kind: hnsw
 
 connection:
@@ -27,7 +27,7 @@ plan_rules:
   exact: ["Exact:"]
 
 defaults:
-  index: {storage: search, relation: items, quant: usq8, m: 16, ef_construction: 128,
+  index: {storage: table, relation: items, quant: usq8, m: 16, ef_construction: 128,
           compression: false, segments: 8}
   ladder: {ef: [16, 24, 32, 48, 64, 96, 128, 192, 256], width: [1.0, 2.0, 3.0, 4.0, 5.0], mode: [auto]}
   groups:

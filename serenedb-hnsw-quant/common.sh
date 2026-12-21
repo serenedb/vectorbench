@@ -2,7 +2,7 @@
 # Environment comes from the driver (docs/contracts.md section 4); defaults keep the scripts usable by hand.
 : "${VB_PORT:=5499}"
 : "${VB_CONTAINER:=vectorbench-serenedb}"
-: "${VB_IMAGE:=serenedb/serenedb:26.09.1}"
+: "${VB_IMAGE:=serenedb/serenedb:26.12.1}"
 # Native mode: when VB_BINARY names a `serened` executable the scripts run it directly (no docker),
 # which is how a locally built server is benchmarked without building an image. No memory cap applies;
 # the CPU set is applied with taskset.

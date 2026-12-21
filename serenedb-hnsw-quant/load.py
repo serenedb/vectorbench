@@ -1,14 +1,12 @@
 """SereneDB load recipe (called by ./load). Environment per docs/contracts.md section 4.
 
-Index parameters come from VB_INDEX_<KEY> (the resolved `index` block). Three recipes, chosen by
-VB_INDEX_STORAGE:
+Index parameters come from VB_INDEX_<KEY> (the resolved `index` block). Two recipes, chosen by
+VB_INDEX_STORAGE, in the syntax of SereneDB 26.12, which has no `storage = 'search'` table any more:
 
-  search  CREATE TABLE ... WITH (storage = 'search'); CREATE INDEX on the empty table; INSERT every
-          shard through the index, so rows live in the index. Query relation: items.
+  table   CREATE TABLE; CREATE INDEX on the empty table; INSERT every shard through the index.
+          Query relation: items.
   view    CREATE VIEW items over read_parquet(shards); CREATE INDEX on the view (synchronous build,
           no table copy). Query relation: items_vec.
-  table   CREATE TABLE (transactional); CREATE INDEX as a secondary index; INSERT. Query relation:
-          items.
 """
 
 from __future__ import annotations
@@ -32,7 +30,7 @@ POSTING = os.environ.get("VB_INDEX_POSTING_SIZE")
 SAMPLE = os.environ.get("VB_INDEX_SAMPLE_FACTOR")
 M = os.environ.get("VB_INDEX_M")
 EFC = os.environ.get("VB_INDEX_EF_CONSTRUCTION")
-STORAGE = os.environ.get("VB_INDEX_STORAGE", "search")
+STORAGE = os.environ.get("VB_INDEX_STORAGE", "table")
 SEGMENTS = os.environ.get("VB_INDEX_SEGMENTS")
 # compression=false stores the index's raw vectors uncompressed: rerank and exact reads skip the codec
 # at the price of disk (index option of both opclasses).
@@ -41,8 +39,8 @@ NB_BITS = os.environ.get("VB_INDEX_NB_BITS")
 QUERY_BITS = os.environ.get("VB_INDEX_QUERY_BITS")
 PQ_M = os.environ.get("VB_INDEX_PQ_M")
 THREADS = int(os.environ.get("VB_INDEX_THREADS") or (os.cpu_count() or 8))
-# sdb_metrics keys a search table's index by the table oid, a secondary or view index by the index oid.
-METRIC_REL = "items" if STORAGE == "search" else "items_vec"
+# sdb_metrics keys a table's index by the table oid, a view's index by the index oid.
+METRIC_REL = "items_vec" if STORAGE == "view" else "items"
 STABLE_POLLS = 5  # consecutive 2-second polls with an unchanged segment count and idle compaction
 POLL_S = 2.0
 COLUMNS = ["id", "cat10", "cat100", "cat1000", "num", "ts", "cluster", "lang", "title"]
@@ -106,16 +104,16 @@ def sql_list(paths: list[str]) -> str:
 
 def refresh(cur: psycopg.Cursor) -> None:
     if STORAGE == "view":
-        cur.execute("VACUUM (REFRESH_INDEX) items_vec")
+        cur.execute("VACUUM (FLUSH_INDEX) items_vec")
     else:
-        cur.execute("VACUUM (REFRESH_TABLE) items")
+        cur.execute("VACUUM (FLUSH_TABLE) items")
 
 
 def compact(cur: psycopg.Cursor) -> None:
-    if STORAGE == "search":
-        cur.execute("ALTER TABLE items SET (compaction_interval = 0)")
-    else:
+    if STORAGE == "view":
         cur.execute("ALTER INDEX items_vec SET (compaction_interval = 0)")
+    else:
+        cur.execute("ALTER TABLE items SET (compaction_interval = 0)")
     idle = 0
     while idle < STABLE_POLLS:
         time.sleep(POLL_S)
@@ -156,10 +154,7 @@ def main() -> int:
         cur.execute("DROP TABLE IF EXISTS items")
         cur.execute("DROP VIEW IF EXISTS items CASCADE")
         keys = ", ".join(KEY_COLUMNS)
-        if STORAGE == "search":
-            cur.execute(f"CREATE TABLE items ({columns_ddl}) WITH (storage = 'search')")
-            ddl = f"CREATE INDEX items_vec ON items USING inverted({keys}, emb {opclass()})"
-        elif STORAGE == "view":
+        if STORAGE == "view":
             cur.execute(f"CREATE VIEW items AS SELECT {select_cols} FROM read_parquet({sql_list(shards)})")
             ddl = (
                 f"CREATE INDEX items_vec ON items USING inverted({keys}, emb {opclass()}) "
@@ -169,7 +164,7 @@ def main() -> int:
             cur.execute(f"CREATE TABLE items ({columns_ddl})")
             ddl = f"CREATE INDEX items_vec ON items USING inverted({keys}, emb {opclass()})"
         else:
-            log(f"ERROR: unknown VB_INDEX_STORAGE={STORAGE!r} (search | view | table)")
+            log(f"ERROR: unknown VB_INDEX_STORAGE={STORAGE!r} (table | view)")
             return 2
         log(f"DDL: {ddl}")
         if STORAGE == "view":
