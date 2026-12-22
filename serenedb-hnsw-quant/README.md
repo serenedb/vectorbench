@@ -5,20 +5,20 @@ vector index inside its inverted index, queried in SQL over the Postgres wire pr
 
 | | |
 |---|---|
-| Image | `serenedb/serenedb:26.11.1` (`settings.yml: env.image`). `install` pulls it only when the tag is not present locally, so a locally built image under that tag is used as is. `VB_BINARY` runs a native `serened` instead. |
+| Image | `serenedb/serenedb:26.12.1` (`settings.yml: env.image`). `install` pulls it only when the tag is not present locally, so a locally built image under that tag is used as is. `VB_BINARY` runs a native `serened` instead. The recipe below is in the syntax of 26.12, which a build of SereneDB's main has as well; the published 26.11.1 results were loaded into a `storage = 'search'` table, which 26.12 no longer has, by the recipe of their date. |
 | Port | `127.0.0.1:5500`, host networking |
 | Client | psycopg 3, binary protocol, one connection per client process |
-| Table | `items` with `storage = 'search'`: the rows live in the inverted index together with the vector index |
+| Table | `items`, with the vector index inside its inverted index (`VB_INDEX_STORAGE=view`: an index over a view of the shards instead) |
 | Container | `vectorbench-serenedb-hnsw-quant`, optional `--cpuset-cpus` and `--memory` (no swap), storage bind-mounted at `/var/lib/serenedb`, the prepared shards mounted read-only |
 
 ## Load recipe (`load` -> `load.py`)
 
-1. `CREATE TABLE items (...) WITH (storage = 'search')`.
+1. `CREATE TABLE items (...)`.
 2. `CREATE INDEX items_vec ON items USING inverted(id, cat10, cat100, cat1000, num, cluster, lang,
    emb hnsw (metric = 'ip', quant = ..., compression = false, m = 16, ef_construction = 256))`. The
    attribute columns are index key columns, so a predicate is answered inside the scan
    (`Index Filter:` in EXPLAIN).
-3. `INSERT INTO items SELECT ... FROM read_parquet(shard)` for every shard, then `VACUUM (REFRESH_TABLE)`.
+3. `INSERT INTO items SELECT ... FROM read_parquet(shard)` for every shard, then `VACUUM (FLUSH_TABLE)`.
 4. Background compaction off (`compaction_interval = 0`), wait for the merges in flight, then
    `VACUUM (COMPACT_TABLE)` down to the configured segment count (8), and poll `sdb_metrics` until no
    compaction is active or pending and the segment count has been stable for six 5-second polls.
